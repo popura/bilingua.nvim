@@ -62,7 +62,7 @@ local function call_async(operation)
   local delivered = false
   local called, accepted, immediate_error = pcall(operation, function(value, err)
     delivered = true
-    if not value and err then
+    if not value and err and err.code ~= errors.codes.BACKEND_CANCELLED then
       report(err)
     end
   end)

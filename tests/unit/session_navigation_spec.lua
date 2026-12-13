@@ -87,10 +87,14 @@ end)
 -- priority 100 and success is returned without exposing the SyncEngine itself.
 test.it("synchronizes the mapping group under the current cursor", function()
   local active, editor = ready_session()
-  editor.cursor_units.source = "source:2"
   local received
   local received_priority
   active.sync_engine = {
+    process_pending = function(_, changes)
+      test.eq(active.pending_changes, changes)
+      editor.cursor_units.source = "source:2"
+      return true
+    end,
     retry_group = function(_, group_id, priority)
       received, received_priority = group_id, priority
       return true

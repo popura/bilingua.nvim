@@ -183,9 +183,11 @@ Bilingua.nvim の command は登録直後から既定設定を使います。`re
 | `:BilinguaRetry` | 現在の mapping group、または直前の開始処理を再試行します。 |
 | `:BilinguaRestartBackend` | backend を再起動し、document state を保って自動同期を再開します。 |
 | `:BilinguaStop` | `stop.sync_pending` に従って target 編集を source へ同期し、source buffer を残して Session を終了します。 |
-| `:BilinguaStop!` | active task を cancel し、未同期 target 編集と conflict を破棄して Session を強制終了し、source buffer を残します。 |
+| `:BilinguaStop!` | 初期翻訳中も含めて処理を中断し、未同期 target 編集と conflict を破棄して Session を強制終了します。source buffer は残ります。 |
 | `:BilinguaQuit` | 正常停止後、Neovim 標準の確認付きで source buffer を閉じます。 |
 | `:BilinguaQuit!` | Session と source buffer を強制削除し、保存前の source 編集を破棄します。 |
+
+通常の `:BilinguaStop` は両方の buffer の最新の編集を確認します。target から source への同期がタイムアウトした場合は、target を編集可能なまま残します。もう一度 `:BilinguaStop` を実行すると未同期の編集を再送します。backend の再起動中は、再起動が完了してから通常停止してください。
 
 ### 既定 mapping
 
@@ -291,7 +293,7 @@ llama-server の互換性、症状別の確認事項、構造化出力の形式�
 
 | 設定 | 既定値 | 用途 |
 |---|---|---|
-| `source_language` | `"auto"` | source language の自動検出または固定値 |
+| `source_language` | `"auto"` | 自動検出した原文の言語を文書単位ごとに保持するか、固定値を指定 |
 | `target_language` | `"ja"` | target language |
 | `layout.direction` | `"vertical"` | vertical／horizontal layout |
 | `layout.target_position` | `"right"` | target window の位置 |
@@ -302,7 +304,7 @@ llama-server の互換性、症状別の確認事項、構造化出力の形式�
 | `sync.on_insert_leave` | `true` | InsertLeave 時の同期開始 |
 | `sync.max_concurrency` | `1` | 同時に実行する異なる mapping group 数 |
 | `sync.context_groups` | `1` | task に含める前後の bilingual context |
-| `sync.structural_changes` | `"auto_safe"` | 構造編集の処理方針 |
+| `sync.structural_changes` | `"auto_safe"` | Markdown の見出しレベル変更や段落の追加・削除・分割・結合の処理方針 |
 | `sync.conflict_policy` | `"manual"` | conflict の解決方針 |
 | `stop.sync_pending` | `true` | 正常停止時の target-to-source 同期 |
 | `translation.backend` | `"codex_app_server"` | inference backend |

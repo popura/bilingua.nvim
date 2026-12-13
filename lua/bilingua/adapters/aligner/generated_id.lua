@@ -403,7 +403,7 @@ function GeneratedId:reconcile(request)
   local conflicted_old, conflicted_new = conflicted_units(report)
   local structural_old = {}
   for _, match in ipairs(report.matches or {}) do
-    if match.kind ~= "same" and match.kind ~= "edited" then
+    if document.is_structural_match(match) then
       for _, old_id in ipairs(match.old_ids or {}) do
         structural_old[old_id] = true
       end

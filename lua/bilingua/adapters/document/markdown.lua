@@ -570,7 +570,9 @@ function Markdown:parse(request)
       },
       raw_text = raw_text,
       content_text = content_text,
-      structural_path = { "document", block.kind },
+      structural_path = block.kind == "heading"
+          and { "document", block.kind, tostring(block.attributes.heading_level) }
+        or { "document", block.kind },
       fingerprint = block.opaque and self.sha256("opaque:" .. raw_text)
         or normalized_fingerprint(block.kind, content_text, self.sha256),
       protected_tokens = tokens,
@@ -775,6 +777,19 @@ local function deletion_edit(snapshot, units, metadata, sha256)
   }
 end
 
+local function render_heading_level(destination, edited, content)
+  local level = edited.attributes.heading_level
+  local data = destination.adapter_data
+  if destination.attributes.style == "atx" then
+    local prefix = data.prefix:gsub("#+", string.rep("#", level), 1)
+    return prefix .. content .. data.suffix
+  elseif level <= 2 then
+    return content .. data.suffix:gsub("[=-]", level == 1 and "=" or "-")
+  end
+  -- Setext has no representation for levels three through six.
+  return render_unit(edited, content)
+end
+
 function Markdown:plan_replace(request)
   if
     type(request) ~= "table"
@@ -876,14 +891,43 @@ function Markdown:plan_replace(request)
     }, self.sha256)
   end
 
-  if #destinations == 1 and #request.replacement_units == 1 then
+  if #destinations == 1 then
     local destination = destinations[1]
     local replacement = request.replacement_units[1]
-    if replacement.kind == destination.kind and destination.adapter_data.body_contiguous then
+    local ids = replacement.corresponds_to_edited_unit_ids or {}
+    local edited = #ids == 1 and request.edited_units_by_id and request.edited_units_by_id[ids[1]]
+    local level_changed = destination.kind == "heading"
+      and edited
+      and edited.kind == "heading"
+      and destination.attributes.heading_level ~= edited.attributes.heading_level
+    if level_changed and (#request.replacement_units ~= 1 or replacement.kind ~= "heading") then
+      return invalid(errors.codes.CONFLICT, "A heading level change requires a heading replacement")
+    end
+    if
+      #request.replacement_units == 1
+      and replacement.kind == destination.kind
+      and destination.adapter_data.body_contiguous
+    then
       local restored, restore_error =
         protected_tokens.restore(replacement.content_text, collect_tokens(request, replacement))
       if not restored then
         return invalid(errors.codes.INVALID_OUTPUT, restore_error)
+      end
+      if level_changed then
+        return {
+          {
+            range = destination.span,
+            replacement = render_heading_level(destination, edited, restored),
+            expected_text = destination.raw_text,
+            expected_hash = self.sha256(destination.raw_text),
+            metadata = {
+              structural = true,
+              destination_unit_ids = { destination.id },
+              heading_ordinal = ordinals[destination.id],
+              heading_level = edited.attributes.heading_level,
+            },
+          },
+        }
       end
       local block_start =
         ranges.position_to_offset(snapshot.adapter_state.text, destination.span.start)
@@ -1130,6 +1174,20 @@ function Markdown:validate_edits(request)
   })
   if not parsed then
     return nil, parse_error
+  end
+  for _, edit in ipairs(request.edits) do
+    local level = edit.metadata and edit.metadata.heading_level
+    if level then
+      local heading = parsed.units[parsed.order[edit.metadata.heading_ordinal]]
+      if
+        #parsed.order ~= #snapshot.order
+        or not heading
+        or heading.kind ~= "heading"
+        or heading.attributes.heading_level ~= level
+      then
+        return invalid(errors.codes.CONFLICT, "The heading level could not be applied safely")
+      end
+    end
   end
   if not request.mirror then
     local before_opaque = opaque_units(snapshot)

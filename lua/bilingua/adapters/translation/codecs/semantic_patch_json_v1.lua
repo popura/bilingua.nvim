@@ -1,4 +1,5 @@
 local json = require("bilingua.util.json")
+local document = require("bilingua.domain.document")
 local common = require("bilingua.adapters.translation.codecs.common")
 
 local SemanticPatchJsonV1 = {}
@@ -24,6 +25,7 @@ local function schema(task)
   local task_id_schema = { type = "string" }
   local destination_side_schema = { type = "string", enum = { "source", "target" } }
   local correspondence_schema = { type = "array", items = { type = "string" } }
+  local minimum_replacements
 
   if type(task) == "table" then
     if type(task.task_id) == "string" and task.task_id ~= "" then
@@ -47,6 +49,7 @@ local function schema(task)
       end
     end
     if #edited_ids > 0 then
+      minimum_replacements = 1
       correspondence_schema.items.enum = edited_ids
       correspondence_schema.minItems = 1
       correspondence_schema.maxItems = #edited_ids
@@ -61,6 +64,7 @@ local function schema(task)
       destination_side = destination_side_schema,
       replacement_units = {
         type = "array",
+        minItems = minimum_replacements,
         items = {
           type = "object",
           properties = {
@@ -187,6 +191,7 @@ function SemanticPatchJsonV1:encode(task, backend_capabilities)
     "Revise the destination-language baseline minimally so that it reflects only",
     "semantic and structural changes between the edited-side BEFORE and AFTER data.",
     "Translate content newly present in AFTER into the destination language and include it.",
+    "Cover every AFTER unit with a replacement. Return an empty array only when AFTER is empty.",
     "Copy edited-side AFTER unit_id values exactly into corresponds_to_edited_unit_ids; never invent or transform IDs.",
     "Do not copy the destination baseline unchanged when the edit changes its meaning.",
     "Preserve destination wording, tone, terminology, and unaffected content.",
@@ -233,10 +238,6 @@ function SemanticPatchJsonV1:decode(raw_response, task, backend_capabilities)
     )
   end
 
-  local edited_ids = {}
-  for _, unit in ipairs(task.edited_after.units) do
-    edited_ids[unit.unit_id] = true
-  end
   local seen_local_ids = {}
   local replacement_texts = {}
   local output_length = 0
@@ -267,15 +268,6 @@ function SemanticPatchJsonV1:decode(raw_response, task, backend_capabilities)
     if self.supported_kinds and not self.supported_kinds[replacement.kind] then
       return common.invalid("Semantic replacement kind is not supported by the document adapter")
     end
-    local seen_correspondence = {}
-    for _, unit_id in ipairs(replacement.corresponds_to_edited_unit_ids) do
-      if not edited_ids[unit_id] or seen_correspondence[unit_id] then
-        return common.invalid(
-          "Semantic replacement references an unknown or duplicate edited unit ID"
-        )
-      end
-      seen_correspondence[unit_id] = true
-    end
     local length, length_error = common.utf8_length(replacement.content_text)
     if not length then
       return common.invalid(
@@ -297,6 +289,11 @@ function SemanticPatchJsonV1:decode(raw_response, task, backend_capabilities)
     }
   end
 
+  local valid_replacements, replacement_error =
+    document.validate_replacements(task.edited_after.units, replacements)
+  if not valid_replacements then
+    return nil, replacement_error
+  end
   if task.constraints.preserve_placeholders then
     local expected = common.expected_placeholder_counts(task.edited_after.units)
     local actual = common.actual_placeholder_counts(replacement_texts)

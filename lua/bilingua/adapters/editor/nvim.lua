@@ -182,7 +182,7 @@ end
 
 function NvimEditor:get_version(side)
   local buffer = side_buffer(self, side)
-  if not buffer or not vim.api.nvim_buf_is_valid(buffer) then
+  if not buffer or not vim.api.nvim_buf_is_loaded(buffer) then
     return nil,
       buffer_error(
         "The requested document buffer is unavailable",

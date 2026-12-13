@@ -82,6 +82,7 @@ test.it("encodes a provider-compatible structured semantic patch schema", functi
   test.eq(1, request.response_schema.properties.schema_version.const)
   test.eq("task:patch:42", request.response_schema.properties.task_id.const)
   test.eq("source", request.response_schema.properties.destination_side.const)
+  test.eq(1, request.response_schema.properties.replacement_units.minItems)
   local correspondence_schema =
     request.response_schema.properties.replacement_units.items.properties.corresponds_to_edited_unit_ids
   test.eq(1, correspondence_schema.minItems)
@@ -187,6 +188,55 @@ test.it("rejects explanatory prose around an unstructured JSON response", functi
     test.eq("E_INVALID_OUTPUT", decode_error.code)
   end
 end)
+
+test.it(
+  "requires patch coverage for non-deleted units while allowing splits, merges and deletion",
+  function()
+    local codec = patch_codec.new()
+    local request = task()
+    request.edited_after = fragment("target", "a", "ja", "変更")
+    local function replacement(id, ids, text)
+      return {
+        local_id = id,
+        corresponds_to_edited_unit_ids = ids,
+        kind = "paragraph",
+        content_text = text,
+        language = "en",
+      }
+    end
+    local function decode(replacements)
+      return codec:decode(
+        json.encode({
+          schema_version = 1,
+          task_id = request.task_id,
+          destination_side = "source",
+          replacement_units = json.array(replacements),
+          warnings = json.array(),
+        }),
+        request,
+        { structured_output = true }
+      )
+    end
+    local function reject(replacements)
+      local result, err = decode(replacements)
+      test.eq(nil, result)
+      test.eq("E_INVALID_OUTPUT", err.code)
+    end
+
+    reject({})
+    reject({ replacement("1", { "a" }, "") })
+    reject({ replacement("1", { "a" }, " \n\t") })
+    reject({ replacement("1", { "a" }, "　　") })
+    request.kind = "propagate_structure"
+    assert(decode({ replacement("1", { "a" }, "One"), replacement("2", { "a" }, "Two") }))
+    request.edited_after.units[2] = fragment("target", "b", "ja", "追加").units[1]
+    reject({ replacement("1", { "a" }, "Only one") })
+    assert(decode({ replacement("1", { "a", "b" }, "Both") }))
+    request.edited_after.units = {}
+    test.eq(nil, codec:response_schema(request).properties.replacement_units.minItems)
+    assert(decode({}))
+  end
+)
 
 -- Preconditions: Semantic responses can be malformed by a wrong destination,
 -- unsupported kind, duplicate local ID, unknown edited-unit ID, or missing

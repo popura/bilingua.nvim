@@ -160,13 +160,18 @@ file として保存されません。
 							*:BilinguaStop*
 :BilinguaStop
 	Session だけを正常停止し、source buffer は開いたまま残します。
-	未同期 target edit は stop.sync_pending に従って source へ同期します。
+	両方の buffer の最新の編集を確認し、未同期の target 編集を
+	stop.sync_pending に従って source へ同期します。
 	conflict、invalid、backend error、timeout が残れば停止を中止します。
-	source-only edit は source buffer 自体に残るため、終了時の翻訳 task は
-	作りません。
+	この同期が timeout になった場合、target は引き続き編集できます。
+	再度 :BilinguaStop を実行すると未同期の編集を再送します。
+	backend の再起動中は E_SESSION_STATE を返します。再起動が完了して
+	から通常停止してください。source だけの変更はそのまま残るため、
+	target への翻訳は待機中・実行中ともに中断します。
 
 							*:BilinguaStop!*
 :BilinguaStop!
+	初期翻訳中も source と target のどちらからでも実行できます。
 	active task を cancel し、未同期 target edit と conflict を破棄して
 	Session を force stop します。source へ適用済みの edit は戻しません。
 
@@ -351,6 +356,8 @@ mappings.enabled=false で既定 mapping をすべて無効にできます。各
 source_language
 	非空 string。既定 "auto"。start({source_language=...}) または
 	:BilinguaStart の引数で Session ごとに上書きできます。
+	"auto" では初期翻訳で検出した言語を原文の unit ごとに保持します。
+	同期時は対象 group の原文言語を使い、混在する場合は "mul" とします。
 target_language
 	非空 string。既定 "ja"。
 
@@ -389,7 +396,8 @@ sync.max_concurrency
 sync.context_groups
 	task に付ける前後の bilingual group 数。replacement scope は広げません。
 sync.structural_changes
-	"auto_safe" は安全に対応できる追加・削除・分割・結合を同期します。
+	"auto_safe" は安全に対応できる追加・削除・分割・結合と Markdown の
+	見出しレベルの変更を同期します。
 	"manual" は structural edit を conflict にし、"disabled" は invalid に
 	します。
 sync.conflict_policy
@@ -675,7 +683,13 @@ state:
 
 同じ group が再編集されると active task の cancel を要求します。cancel の成否
 だけには依存せず、task revision と destination document version を適用直前に
-再検証します。stale result は適用せず、最新 revision を再同期します。
+再検証します。本文を変更せずに保存した場合や並列同期中にほかの group の
+更新が反映された場合は、古くなった応答を破棄し、該当する group を順番に
+再同期します。自動同期が無効でも、依頼済みの同期は再試行します。
+
+編集後に残っている unit を欠く応答や、本文を空白だけに置き換える応答は
+E_INVALID_OUTPUT として拒否します。削除として空の置換結果を適用できるのは
+編集側の group から unit がすべて削除された場合だけです。
 
 programmatic edit は Editor の apply guard で user edit と区別します。一つの
 同期適用は可能な範囲で一つの undo step にまとめます。

@@ -101,6 +101,53 @@ function M.fragment(snapshot, unit_ids)
   }
 end
 
+function M.is_structural_match(match)
+  return match.structural_change == true or (match.kind ~= "same" and match.kind ~= "edited")
+end
+
+local function has_content(text)
+  -- Lua's %s omits ideographic spaces and non-breaking spaces.
+  return text:gsub("　", ""):gsub("\194\160", ""):find("%S") ~= nil
+end
+
+function M.validate_replacements(edited_units, replacements)
+  if type(replacements) ~= "table" then
+    return nil, errors.new(errors.codes.INVALID_OUTPUT, "Missing replacement units", false)
+  end
+  local edited, covered = {}, {}
+  for _, unit in ipairs(edited_units) do
+    edited[unit.unit_id] = unit
+  end
+  for _, replacement in ipairs(replacements) do
+    local ids = type(replacement) == "table" and replacement.corresponds_to_edited_unit_ids
+    if type(ids) ~= "table" or #ids == 0 or type(replacement.content_text) ~= "string" then
+      return nil, errors.new(errors.codes.INVALID_OUTPUT, "Invalid replacement unit", false)
+    end
+    local blank = not has_content(replacement.content_text)
+    local seen = {}
+    for _, id in ipairs(ids) do
+      local unit = edited[id]
+      if not unit or seen[id] then
+        return nil,
+          errors.new(errors.codes.INVALID_OUTPUT, "Invalid replacement correspondence", false)
+      end
+      if blank and has_content(unit.content_text) then
+        return nil,
+          errors.new(errors.codes.INVALID_OUTPUT, "Replacement omitted the edited text", false)
+      end
+      seen[id] = true
+      covered[id] = true
+    end
+  end
+  for id in pairs(edited) do
+    if not covered[id] then
+      return nil,
+        errors.new(errors.codes.INVALID_OUTPUT, "Replacement omitted an edited unit", false)
+    end
+  end
+  return true
+end
+
 function M.combine(fragments)
   if type(fragments) ~= "table" or #fragments == 0 then
     return nil,
