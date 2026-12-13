@@ -1,30 +1,44 @@
-# Bilingua.nvim terminology ledger
+# Bilingua.nvim 用語集
 
-この台帳は README、Vim help、実装仕様、code comment で使う語の意味と表記を固定します。新しい概念名を追加するときは、既存語で表現できないかを先に確認します。
+[操作ガイド](README.md)や[ヘルプ](doc/bilingua.txt)、`:BilinguaStatus` の表示に使う用語をまとめています。
 
-| Canonical term | 日本語での説明 | Status / source |
-|---|---|---|
-| source / source buffer | 翻訳 Session を開始した原文側と、その Neovim buffer。`source` を「送信元一般」の意味へ広げない。 | Accepted; implementation specification |
-| target / target buffer | 初期翻訳で生成され、既定では日本語を保持する scratch buffer 側。方向が target-to-source のときも side 名は変えない。 | Accepted; implementation specification |
-| Session | 一つの source と target、対応関係、同期 task、backend の lifecycle を所有する実行単位。code 上の型名なので先頭を大文字にする。 | Accepted; implementation specification |
-| unit | Document Adapter が構文と span に基づいて抽出する最小の追跡単位。行と同義ではない。 | Accepted; implementation specification |
-| mapping group | source unit 群と target unit 群の多対多対応、および baseline/state を保持する集合。単に `block` と呼ばない。 | Accepted; implementation specification |
-| baseline triple | mapping group が保持する source baseline、target baseline、対応 metadata の組。両側編集と stale result の判定基準。 | Accepted; implementation specification |
-| protected token | 翻訳対象 text から placeholder へ一時置換し、model output で完全一致を検証して復元する literal。 | Accepted; implementation specification |
-| opaque unit | 翻訳せず raw text を相手側へそのまま mirror する Markdown unit。`unsupported text` とは呼ばない。 | Accepted; implementation specification |
-| mirror | opaque unit の raw text を inference backend を使わず反対側へ複製する同期 mode。 | Accepted; implementation specification |
-| semantic patch task | 一つの mapping group の baseline、編集前後、限定 context から反対側の replacement unit を要求する task。diff 文字列そのものではない。 | Accepted; implementation specification |
-| dirty | mapping group の一方が baseline から変更され、同期が必要な state。`dirty_source` と `dirty_target` を区別する。 | Accepted; implementation specification |
-| conflict | 同一 mapping group の両 side 編集、または安全に一意対応できないため人の方向選択を要する state。 | Accepted; implementation specification |
-| invalid | parse、translation result、protected token、apply version などの検証に失敗した group state。conflict と同義ではない。 | Accepted; implementation specification |
-| stale result | task 作成後に revision または destination version が変わり、現在の document へ適用できない結果。 | Accepted; implementation specification |
-| automatic synchronization pause | 設定上 `sync.automatic = true` のまま、致命的な runtime error 後に自動 task 作成だけを停止した状態。`disabled` と区別する。 | Local UI wording; derived from Session status fields |
-| strict isolation | Codex の一時 cwd、restricted read-only sandbox、external instruction source 拒否、ephemeral 確認、tool item 中断を組み合わせた標準 backend 設定。完全な OS process 禁止を意味しない。 | Accepted; implementation specification |
-| non-persistence | Bilingua.nvim 自身が target file、sidecar、cache、transcript、resume state を残さない性質。Neovim や provider の保持までは含めない。 | Accepted; implementation specification |
+## 原文と訳文
 
-表記規則:
+| 表記 | 意味 |
+|---|---|
+| 原文（`source`、`source buffer`） | 翻訳を始めたファイルのバッファ。訳文から変更を反映した後も、こちらを原文と呼びます。 |
+| 訳文（`target`、`target buffer`） | 初期翻訳で作られる一時バッファ。既定の言語は日本語です。セッションを終了すると消えます。 |
+| セッション（`Session`） | 一組の原文と訳文を開き、対応関係と翻訳処理を管理する単位です。 |
+| 文書単位（`unit`） | 段落や見出しなど、文書の構造に沿って編集を追跡する最小単位です。複数行にまたがることもあります。 |
+| 対応グループ（`mapping group`） | 原文と訳文で対応する文書単位のまとまりです。段落の分割や結合があると、一方の一段落がもう一方の複数段落に対応することがあります。 |
+| 基準対訳と対応情報（`baseline triple`） | 前回の同期に成功した時点の原文、訳文、両者の対応情報です。どちらが変わったかを判断する基準です。 |
 
-- code identifier、state、command、API 名は原綴りを保持する。
-- UI の既存語は `source`、`target`、`Session`、`unit`、`mapping group`、`task`、`backend` を優先する。
-- 「ブロック」は Markdown の構文 block を指す場合だけ使い、mapping group の別名にはしない。
-- `日本語側` は既定 `target_language = "ja"` の利用者向け説明に限り、汎用 API の説明では `target` を使う。
+## 同期と状態表示
+
+| 表記 | 意味 |
+|---|---|
+| `✓` 同期済み（`clean`） | 原文と訳文が同期済みです。原文ファイルを保存したかどうかは別に確認します。 |
+| `S` / `J` 未同期（`dirty`） | `S`（`dirty_source`）は原文、`J`（`dirty_target`）は訳文に未同期の変更があります。 |
+| `…` 同期中（`syncing`） | 反対側への変更を処理しています。`source_to_target` は原文から訳文へ、`target_to_source` は訳文から原文への方向を示します。 |
+| `!` 競合（`conflict`） | 両側を編集した場合や対応が曖昧な場合など、どちらの内容を採用するか利用者の判断が必要な状態です。 |
+| `×` 適用失敗（`invalid`） | 文書の構造や翻訳結果などを検証した際に、変更を適用できなかった状態です。`:BilinguaStatus` では `error` の件数に含まれます。 |
+| 古くなった応答（`stale result`） | 依頼後の再編集や別の同期で前提が変わり、そのまま適用できなくなった翻訳結果です。 |
+| 自動同期の一時停止（`automatic synchronization pause`） | エラーなどで自動同期を中断した状態です。`Auto sync: paused` と表示されます。設定で無効にした場合の表示は `disabled` です。 |
+
+## 翻訳処理とデータの扱い
+
+| 表記 | 意味 |
+|---|---|
+| バックエンド（`backend`） | 翻訳の依頼先との通信を担当する仕組みです。標準で Codex app-server と llama-server を選べます。 |
+| 差分同期の依頼（`semantic patch task`） | 基準対訳と編集前後の内容、周辺の文脈をもとに、反対側の対応グループをどう書き換えるかモデルに依頼する処理です。 |
+| 保護対象（`protected token`） | URL やインラインコードなど、翻訳中に目印に置き換え、応答を検証してから元に戻す文字列です。 |
+| 翻訳対象外の文書単位（`opaque unit`） | コードブロックや表など、Markdown の構文ごと原形を保つ部分です。 |
+| 複製（`mirror`） | 翻訳対象外の文書単位を、モデルを介さず反対側へそのまま写す処理です。 |
+| 実行の隔離（`strict isolation`） | Codex の作業場所や権限を制限し、外部の指示ファイルやツールの利用を検査する設定です。OS 上のすべての操作を遮断する保証はありません。 |
+| 非永続性（`non-persistence`） | Bilingua.nvim が訳文ファイル、対応表、翻訳履歴、再開用データを残さないことです。Neovim や翻訳サービスによる記録は対象外です。 |
+
+## 文書やコードでの表記
+
+- コマンド、設定名、API 名、画面に表示される状態名は原綴りを使います。型名の `Session` は大文字で始めます。
+- 「ブロック」は Markdown の構文を指すときに使います。同期の範囲は「対応グループ」と表記します。
+- 「日本語側」は既定の `target_language = "ja"` を使う例に限ります。ほかの言語にも当てはまる説明では「訳文」を使います。

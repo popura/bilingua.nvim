@@ -1,505 +1,216 @@
 # Bilingua.nvim
 
-Bilingua.nvim は、Neovim で原文（source）と訳文（target、既定は日本語）を並べて編集する利用者が両側の変更を手作業で揃える問題を、Codex CLI の app-server または利用者管理の local llama-server による初期翻訳と双方向同期で解決するプラグインです。
+Neovim で原文と訳文を並べて編集できるプラグインです。どちらを編集しても、もう一方の対応する箇所に変更が反映されます。
 
-[![継続的インテグレーション（CI）の状態](https://github.com/popura/bilingua.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/popura/bilingua.nvim/actions/workflows/ci.yml)
-![対応する Neovim は 0.10 以上](https://img.shields.io/badge/Neovim-0.10%2B-57A143?logo=neovim&logoColor=white)
-![対応する Codex CLI は 0.146.0 以上](https://img.shields.io/badge/Codex_CLI-0.146.0%2B-111111)
-![開発ステータスは Minimum Viable Product](https://img.shields.io/badge/status-MVP-orange)
-[![ライセンスは Apache License 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+テキストや Markdown のファイルで `:BilinguaStart` を実行すると、隣に日本語訳が開きます。たとえば英語の会議案内を日本語で読み、訳文の開始時刻を「10時」から「11時」に直すと、英文の時刻も変わります。
 
-## デモ
+[![CI](https://github.com/popura/bilingua.nvim/actions/workflows/ci.yml/badge.svg)](https://github.com/popura/bilingua.nvim/actions/workflows/ci.yml)
+![Neovim 0.10 以上](https://img.shields.io/badge/Neovim-0.10%2B-57A143?logo=neovim&logoColor=white)
+[![Apache License 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-次の例は、英語の `README.md` を日本語の target と並べ、現在位置の編集を同期して Session を終了する最小操作です。backend は翻訳 request の実行先です。Session は、一組の source／target buffer、対応関係、同期 task、backend のライフサイクルを管理する実行単位です。Codex backend を使う場合は、送信する文書内容と利用料金を実行前に確認してください。
+[インストール](#インストール) · [翻訳サービスを選ぶ](#翻訳サービスを選ぶ) · [最初の同期](#最初の同期) · [操作一覧](#操作一覧) · [設定](#設定) · [困ったとき](#困ったとき)
 
-![Bilingua.nvim で原文と訳文を同期するデモ](assets/demo.gif)
+> [!IMPORTANT]
+> **訳文を編集すると、原文のバッファも書き換わります。** 原文は自動保存されません。変更を残すには原文を確認し、`:write` で保存します。訳文は一時バッファで、翻訳を終了すると消えます。
+>
+> 既定の Codex では、文書の内容が外部サービスに送信され、料金が発生する場合があります。手元の文書を使う前に、[送信される内容](#文書の送信と保存)を確認してください。
 
-```sh
-cd /path/to/your/project
-nvim README.md
-```
+<details>
+<summary>原文と訳文を並べて編集する様子を見る（GIF）</summary>
 
-Neovim で次を実行します。
+![Bilingua.nvim で原文と訳文の対応箇所を同期する操作](assets/demo.gif)
 
-```vim
-:BilinguaStart en
-" source または target の本文を編集する
-:BilinguaSync
-:BilinguaStop
-```
-
-`:BilinguaStart` は target scratch buffer を開いて初期翻訳を開始します。`:BilinguaSync` は cursor 下の対応箇所を同期し、`:BilinguaStop` は source buffer を画面に残して Session の資源を解放します。
-
-## 主な機能
-
-- **双方向同期**: source から target、target から source の両方向へ編集を反映します。
-- **構造を考慮した同期**: unit（構文と範囲に基づく最小追跡単位）を抽出し、mapping group（source unit 群と target unit 群の対応集合）ごとに同期します。
-- **Plaintext／Markdown 対応**: 段落、見出し、list item、blockquote paragraph を翻訳します。code block、table、数式などは opaque unit（raw text を保持する unit）として扱い、反対側へそのまま複製します。
-- **protected token 検証**: URL、inline code、placeholder、link destination などの protected token（翻訳中も原文を保つ literal）を一時 placeholder 化し、model output を完全一致で検証して復元します。
-- **手動 conflict 解決**: 両側編集や曖昧な対応を conflict（利用者が正しい側を選ぶ状態）として表示し、source または target を正として同期します。
-- **二つの標準 backend**: 既定の Codex app-server と、loopback 上で利用者が運用する local llama-server を選べます。
-- **Codex 実行分離**: ephemeral thread、隔離用一時 directory、permission profile、network off、空の environments、tool item の中断を組み合わせます。
-- **状態表示と復旧**: sign／virtual text、`:BilinguaStatus`、`:BilinguaRetry`、`:BilinguaRestartBackend` で状態確認と復旧を行います。
-
-## 動作要件
-
-| 項目 | 要件 |
-|---|---|
-| Neovim | 0.10 以上 |
-| Codex backend | Codex CLI 0.146.0 以上、`codex login` で利用可能な認証、text input 対応 model |
-| Codex model／reasoning effort | 既定は `gpt-5.6-luna`／`low` |
-| llama-server backend | `curl`、外部で起動した llama-server、対応 chat template を持つ instruct model |
-| Lua runtime | Neovim 同梱 runtime |
-| 外部 Lua dependency | 該当なし |
-| README で扱う plugin manager | Dein.vim |
-| CI 検証環境 | Ubuntu（`ubuntu-latest`）、Neovim 0.10.4／stable、失敗を許容する nightly |
-
-Codex backend の準備状況を確認します。
-
-```sh
-nvim --version
-codex --version
-codex login
-codex login status
-codex app-server --help
-```
-
-`nvim --version` は `NVIM v0.10` 以上、`codex --version` は `codex-cli 0.146.0` 以上を表示します。`codex login status` は認証済みの状態で終了 status 0 を返します。`codex login` の対話画面には認証値を入力し、文書や報告で認証値を示す場合は `<CODEX_CREDENTIAL>` を使います。
+</details>
 
 ## インストール
 
-### Dein.vim
+Neovim 0.10 以上が必要です。以下のどちらかの方法で導入します。外部の Lua ライブラリは不要です。
 
-Neovim の `init.vim` で、`dein#begin()` と `dein#end()` の間に公開 repository を登録します。
+**Neovim の標準パッケージを使う場合**は、シェルで次を実行します。Linux・macOS で標準のデータディレクトリを使う例です。
+
+```sh
+git clone https://github.com/popura/bilingua.nvim.git \
+  "${XDG_DATA_HOME:-$HOME/.local/share}/nvim/site/pack/plugins/start/bilingua.nvim"
+```
+
+<details>
+<summary>Dein.vim を使う場合</summary>
+
+`init.vim` の `dein#begin()` と `dein#end()` の間に次の行を追加します。
 
 ```vim
 call dein#add('popura/bilingua.nvim')
 ```
 
-Neovim で Dein.vim の install function を実行します。
+設定を読み直し、Neovim で `:call dein#install()` を実行します。Dein.vim 自体の導入方法は[公式リポジトリ](https://github.com/Shougo/dein.vim)を参照してください。
 
-```vim
-:call dein#install()
+</details>
+
+Neovim を起動し直し、`:help bilingua` でヘルプが開くことを確認します。
+
+## 翻訳サービスを選ぶ
+
+既定では **Codex** を使います。ローカルで翻訳するには [llama-server の設定](#ローカルの-llama-server-を使う場合)に進んでください。その場合、Codex の導入や認証は不要です。
+
+Codex を使うには、[Codex CLI](https://github.com/openai/codex#installing-and-running-codex-cli) 0.146.0 以上と、テキスト入力に対応したモデルが必要です。シェルでバージョンと認証状態を確認します。
+
+```sh
+codex --version
+codex login status
 ```
 
-Bilingua.nvim の command は登録直後から既定設定を使います。`require("bilingua").setup(opts)` は利用者設定を既定値へ重ねます。Dein.vim 自体の導入方法は [Dein.vim 公式 repository](https://github.com/Shougo/dein.vim) を参照してください。
+未認証なら `codex login` を実行します。既定のモデルは `gpt-5.6-luna`、推論の強度は `low` です。このモデルを使える場合、プラグインの設定は不要です。別のモデルを指定するには `:help bilingua-codex` を参照してください。
 
-## Quick start
+## 最初の同期
 
-この手順は、Dein.vim でインストールした Bilingua.nvim と既定の Codex backend を使い、一時 directory の Plaintext 文書を英語から日本語へ翻訳します。
-
-| 項目 | この手順で使う値 |
-|---|---|
-| Neovim runtime | 0.10 以上 |
-| Codex CLI | 0.146.0 以上 |
-| Package manager | Dein.vim |
-| Plugin 設定 | `init.vim` の Dein.vim 初期化 block |
-| 実行 directory | `mktemp -d` が作る一時 directory |
-| 必須環境変数 | 該当なし |
-| 認証 | `codex login` |
-| Backend | `codex_app_server` |
-| Source／target language | `en`／`ja` |
-
-1. Shell で runtime と Codex 認証を確認します。
+1. **サンプルを開きます。** シェルで一時ディレクトリに英語のファイルを作成し、Neovim で開きます。
 
    ```sh
-   nvim --version
-   codex --version
-   codex login
-   codex login status
+   demo_dir=$(mktemp -d) &&
+   printf '%s\n' 'The meeting starts at 10:00.' > "$demo_dir/meeting.txt" &&
+   nvim "$demo_dir/meeting.txt"
    ```
 
-2. 実ファイルを持つ再現用 directory を作り、その directory で Neovim を起動します。
-
-   ```sh
-   bilingua_demo_dir=$(mktemp -d)
-   printf 'Hello, world.\n\nThis file is a Bilingua.nvim demo.\n' > "$bilingua_demo_dir/source.txt"
-   cd "$bilingua_demo_dir"
-   nvim source.txt
-   ```
-
-3. Neovim で初期翻訳を開始します。
+2. **原文から訳文を作ります。** Neovim で次を実行します。`en` は原文の言語です。言語を自動検出するには引数を省略します。
 
    ```vim
    :BilinguaStart en
    ```
 
-4. `✓` の表示後に source へ移動して一行目を編集し、現在の mapping group を同期します。
+   右側に訳文が開きます。翻訳中は `Translating 0/1…` のように進捗が表示されます。訳文に `✓` が付いたら編集できます。
 
-   ```vim
-   :BilinguaToggle
-   :%s/Hello, world./Hello, Bilingua.nvim./
-   :BilinguaSync
-   ```
+3. **訳文から原文へ変更を反映します。** 右側の訳文を「会議は11時に始まります。」に書き換え、`Esc` で挿入モードを抜けます。再び `✓` が付いたら、左側の英文でも開始時刻が 11 時になったことを確認します。訳し方はモデルによって異なります。
 
-5. `✓` の再表示後に状態を確認します。
+4. **翻訳を終了して原文を保存します。** `:BilinguaStop` を実行すると訳文が閉じます。原文の変更を確認してから、`:write` でファイルに保存します。
 
-   ```vim
-   :BilinguaStatus
-   ```
+次からは編集したいファイルを開き、手順 2 から始められます。無名バッファには先にファイル名を付けてください。コードや表を含む文書では、開始前に [Markdown の扱い](#markdown-の扱い)を確認してください。
 
-6. source buffer を画面に残して Session を終了します。
+## 操作一覧
 
-   ```vim
-   :BilinguaStop
-   ```
+翻訳の開始から終了までが一つのセッションです。段落や見出しなど、両側で対応する箇所ごとに同期します。移動や個別の同期では本文にカーソルを置いてください。
 
-### 成功時に期待される表示
-
-- Neovim は source と `bilingua://ja/{buffer}/{name}` 形式の target scratch buffer を並べます。
-- 初期翻訳中は target の先頭に `Translating completed/total…` を表示します。
-- 同期済みの mapping group は `✓` を表示します。
-- `:BilinguaStatus` は次の状態を含む通知を表示します。
-
-  ```text
-  Session: ready
-  Health: healthy
-  Backend: codex_app_server
-  Model: gpt-5.6-luna
-  Effort: low
-  Last latency: first agent delta <milliseconds> ms / turn completed <milliseconds> ms
-  Retries: 0
-  Groups: 2 clean / 0 dirty / 0 syncing / 0 conflict / 0 error
-  Auto sync: enabled
-  ```
-
-- `:BilinguaStop` は source buffer を画面に残し、Bilingua.nvim が所有する資源を解放します。
-
-## 使用方法
-
-### コマンド
-
-| コマンド | 動作 |
-|---|---|
-| `:BilinguaStart [source-language]` | 現在の source buffer で Session を開始します。 |
-| `:BilinguaStart! [source-language]` | 未同期 target 編集と conflict を破棄して現在の Session を強制終了し、同じ source buffer で新しい Session を開始します。 |
-| `:BilinguaToggle` | source と target の表示／focus を切り替えます。 |
-| `:BilinguaSync` | cursor 下の mapping group を直ちに同期します。 |
-| `:BilinguaSyncAll` | dirty／invalid mapping group をまとめて同期し、conflict を保持します。 |
-| `:BilinguaUseSource` | conflict で source を正として target を更新します。 |
-| `:BilinguaUseJapanese` | conflict で target を正として source を更新します。 |
-| `:BilinguaNext` / `:BilinguaPrev` | 次／前の mapping group へ移動します。 |
-| `:BilinguaStatus` | Session metadata、backend health、model／effort、直近の Codex latency、再試行回数、state 別 group 数を表示します。 |
-| `:BilinguaRetry` | 現在の mapping group、または直前の開始処理を再試行します。 |
-| `:BilinguaRestartBackend` | backend を再起動し、document state を保って自動同期を再開します。 |
-| `:BilinguaStop` | `stop.sync_pending` に従って target 編集を source へ同期し、source buffer を残して Session を終了します。 |
-| `:BilinguaStop!` | 初期翻訳中も含めて処理を中断し、未同期 target 編集と conflict を破棄して Session を強制終了します。source buffer は残ります。 |
-| `:BilinguaQuit` | 正常停止後、Neovim 標準の確認付きで source buffer を閉じます。 |
-| `:BilinguaQuit!` | Session と source buffer を強制削除し、保存前の source 編集を破棄します。 |
-
-通常の `:BilinguaStop` は両方の buffer の最新の編集を確認します。target から source への同期がタイムアウトした場合は、target を編集可能なまま残します。もう一度 `:BilinguaStop` を実行すると未同期の編集を再送します。backend の再起動中は、再起動が完了してから通常停止してください。
-
-### 既定 mapping
-
-`start` は global mapping、その他は Session の source／target buffer に属する buffer-local mapping です。
-
-| Mapping | 操作 |
-|---|---|
-| `<leader>bs` | Start |
-| `<leader>bb` | Toggle |
-| `<leader>by` | Sync |
-| `<leader>ba` | SyncAll |
-| `<leader>bo` | UseSource |
-| `<leader>bj` | UseJapanese |
-| `]b` / `[b` | Next / Prev |
-| `<leader>bq` | Stop |
-| `<leader>bQ` | Quit |
-
-`Status`、`Retry`、`RestartBackend` は Ex command または対応する `<Plug>(Bilingua...)` mapping から実行します。force Quit は `:BilinguaQuit!` から実行します。各既定 mapping は設定値 `false` で個別に切り替えられます。
-
-### 状態表示
-
-| 表示 | State | 意味 |
+| やりたいこと | コマンド | 既定のキー |
 |---|---|---|
-| `✓` | `clean` | baseline（最後に同期した source／target と対応 metadata）と一致 |
-| `S` | `dirty_source` | source の同期が必要 |
-| `J` | `dirty_target` | target の同期が必要 |
-| `…` | `syncing_*` | 同期 task を実行中 |
-| `!` | `conflict` | 利用者による方向選択が必要 |
-| `×` | `invalid` | parse／result／apply の再確認が必要 |
+| 翻訳を始める | `:BilinguaStart` または `:BilinguaStart en` | `<leader>bs` |
+| 原文と訳文の対応箇所を行き来する | `:BilinguaToggle` | `<leader>bb` |
+| 次／前の対応箇所へ移動する | `:BilinguaNext` / `:BilinguaPrev` | `]b` / `[b` |
+| カーソル位置を今すぐ同期する | `:BilinguaSync` | `<leader>by` |
+| 競合を残してほかの変更をまとめて同期する | `:BilinguaSyncAll` | `<leader>ba` |
+| 競合した箇所で原文を採用し、訳文を更新する | `:BilinguaUseSource` | `<leader>bo` |
+| 競合した箇所で訳文を採用し、原文を更新する | `:BilinguaUseJapanese` | `<leader>bj` |
+| 状態と翻訳に使っているモデルを確認する | `:BilinguaStatus` | — |
+| 開始処理またはカーソル位置の同期を再試行する | `:BilinguaRetry` | — |
+| 編集内容を保って翻訳サービスに再接続する | `:BilinguaRestartBackend` | — |
+| 翻訳を終了して原文を残す | `:BilinguaStop` | `<leader>bq` |
+| 翻訳を終了して原文も閉じる | `:BilinguaQuit` | `<leader>bQ` |
 
-### 詳細リファレンス
+キーはノーマルモードで使います。`<leader>` は Neovim の設定に従います。未設定なら `\` です。開始以外のキーは初期翻訳が完了してから、原文と訳文のバッファ内で使えます。
 
-- command、Lua API、User event、error code、文書処理: [Neovim help](doc/bilingua.txt)
-- extension API version 1 と内部 contract: [実装仕様](bilingua-nvim-implementation-spec.md)
-- source、target、Session、unit、mapping group などの定義: [用語集](TERMS.md)
+### 記号の読み方と競合の解決
+
+| 表示 | 意味と操作 |
+|---|---|
+| `✓` | 同期済みです。ファイルへの保存は別途必要です。 |
+| `S` / `J` | 原文／訳文に未同期の変更があります。 |
+| `…` | 同期中です。反対側の同じ箇所を編集する前に完了を待ちます。 |
+| `!` | 競合しています。両側を見比べて、どちらの内容を残すか決めます。 |
+| `×` | 変更を適用できませんでした。エラーの原因を確認し、`:BilinguaRetry` で再試行します。 |
+
+同じ箇所を同期前に両側で編集した場合などに `!` が付きます。**選んだ側の内容で反対側が更新されます。**
+
+1. 両側の変更を残す場合は、先に必要な文を一方にまとめます。編集後は自動同期を待つか、`:BilinguaSyncAll` で変更を読み直します。競合していない箇所はこのとき同期されます。
+2. 競合した箇所にカーソルを置きます。原文を採用するなら `:BilinguaUseSource`、訳文を採用するなら `:BilinguaUseJapanese` を実行します。訳文が日本語以外でもコマンドは同じです。
+3. `✓` が付いたら、反対側の内容を確認します。
+
+### 終了するときの注意
+
+`:BilinguaStop` は既定で、未同期の訳文を原文へ反映してから訳文を閉じます。原文だけを編集した箇所は、変更を原文に残して翻訳を中断します。競合や同期エラーがあると訳文は閉じません。原因を解消して再度実行してください。
+
+原文も閉じる場合は `:BilinguaQuit` を使います。原文に未保存の変更があれば、保存するかどうかを確認できます。
+
+**末尾に `!` が付くコマンドは未同期の訳文を破棄します。**
+
+- `:BilinguaStop!` は強制終了し、反映済みの変更を含めて原文を残します。初期翻訳中も使えます。
+- `:BilinguaStart!` は強制終了後に同じ原文から翻訳をやり直します。
+- `:BilinguaQuit!` は**原文の未保存の変更も破棄**して閉じます。
 
 ## 設定
 
-次は、頻繁に調整する設定を含む最小例です。
+`init.lua` の `require("bilingua").setup({...})` に変更したい項目だけを書きます。`setup()` を複数回呼ぶと、最後の呼び出しで省略した項目は既定値に戻ります。**翻訳サービスの指定も含めて、一つの `setup()` にまとめてください。**
+
+`init.vim` を使っている場合は、プラグインの読み込み設定の後に `lua << EOF` と `EOF` をそれぞれ独立した行に書き、間に Lua の設定例を貼り付けます。
+
+たとえば、訳文を下に表示し、自分で同期のタイミングを選ぶには次のように設定します。
 
 ```lua
 require("bilingua").setup({
-  source_language = "auto",
-  target_language = "ja",
-  layout = {
-    direction = "vertical",
-    target_position = "right",
-    size = 0.5,
-  },
-  sync = {
-    automatic = true,
-    debounce_ms = 700,
-  },
-  translation = {
-    backend = "codex_app_server",
-    backends = {
-      codex_app_server = {
-        model = "gpt-5.6-luna",
-        reasoning_effort = "low",
-        strict_isolation = true,
-        experimental_api = true,
-      },
-    },
-  },
+  layout = { direction = "horizontal", target_position = "below" },
+  sync = { automatic = false },
 })
 ```
 
-### Local llama-server backend
+この場合、編集後は `:BilinguaSync` または `:BilinguaSyncAll` で同期します。初期翻訳と、通常終了時に訳文を原文へ反映する処理は引き続き行われます。
 
-llama-server を利用者側で起動し、Bilingua.nvim から loopback HTTP と `curl` で接続します。実行には、対応 chat template を持つ instruct model を使います。
+| やりたいこと | `setup({ ... })` に書く例 | 既定値 |
+|---|---|---|
+| 原文の言語を英語に固定する | `source_language = "en"` | `"auto"` |
+| 訳文の言語をフランス語にする | `target_language = "fr"` | `"ja"` |
+| 自動同期までの待ち時間を 1 秒にする | `sync = { debounce_ms = 1000 }` | `700` ミリ秒 |
+| 挿入モードを抜けたときの即時同期を切る | `sync = { on_insert_leave = false }` | `true` |
+| 反対側のカーソルの追従を切る | `layout = { follow_cursor = false }` | `true` |
+| 既定のキー割り当てをすべて無効にする | `mappings = { enabled = false }` | `true` |
+
+同じ項目の設定は `sync = { debounce_ms = 1000, on_insert_leave = false }` のようにまとめます。設定の説明は `:help bilingua-configuration`、すべての既定値は `:help bilingua-defaults` で確認できます。
+
+### ローカルの llama-server を使う場合
+
+llama.cpp の [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server)、`curl`、チャットテンプレートに対応した指示応答用モデルを用意します。`/path/to/model.gguf` をモデルのパスに置き換え、別のターミナルでサーバーを起動しておきます。
 
 ```sh
-llama-server \
-  -m /path/to/model.gguf \
-  --host 127.0.0.1 \
-  --port 8080 \
-  --alias local-translator
+llama-server -m /path/to/model.gguf --host 127.0.0.1 --port 8080 --alias local-translator
 ```
 
-Neovim 側で `llama_server` backend を選択します。
+`init.lua` で翻訳サービスを指定し、Neovim を起動し直します。ほかの設定がある場合は、既存の `setup()` に `translation` の行を追加します。`init.vim` での書き方は[設定](#設定)を参照してください。
 
 ```lua
 require("bilingua").setup({
-  translation = {
-    backend = "llama_server",
-    backends = {
-      llama_server = {
-        endpoint = "http://127.0.0.1:8080",
-        model = "auto",
-        structured_output = "json_schema",
-        disable_thinking = true,
-      },
-    },
-  },
+  translation = { backend = "llama_server" },
 })
 ```
 
-`model = "auto"` は `/v1/models` が有効な model ID を1件返すとき、その ID を採用します。複数 model を公開する server では ID を明示します。`structured_output = "json_schema"` は Schema を llama.cpp の `response_format` と prompt へ渡し、`"prompt_only"` は prompt へ渡します。`disable_thinking = true` は `reasoning_effort = "none"` と `chat_template_kwargs.enable_thinking = false` を request に加えます。
+既定の接続先は `http://127.0.0.1:8080` です。`/v1/models` が返すモデル ID が一つなら自動で選びます。複数ある場合の指定方法は `:help bilingua-llama-server` を参照してください。サーバーの起動・停止は利用者が行います。
 
-llama-server の互換性、症状別の確認事項、構造化出力の形式は [`:help bilingua-llama-server`](doc/bilingua.txt) を参照してください。
+設定が済んだら[最初の同期](#最初の同期)を試します。`:BilinguaStatus` の `Backend` と `Model` で、使用中のサービスとモデルを確認できます。
 
-### 主要設定
+## 困ったとき
 
-| 設定 | 既定値 | 用途 |
-|---|---|---|
-| `source_language` | `"auto"` | 自動検出した原文の言語を文書単位ごとに保持するか、固定値を指定 |
-| `target_language` | `"ja"` | target language |
-| `layout.direction` | `"vertical"` | vertical／horizontal layout |
-| `layout.target_position` | `"right"` | target window の位置 |
-| `layout.size` | `0.5` | target window の比率または固定 size |
-| `layout.follow_cursor` | `true` | 対応する mapping group の表示追従 |
-| `sync.automatic` | `true` | 編集後の自動同期 |
-| `sync.debounce_ms` | `700` | 自動同期までの待機時間 |
-| `sync.on_insert_leave` | `true` | InsertLeave 時の同期開始 |
-| `sync.max_concurrency` | `1` | 同時に実行する異なる mapping group 数 |
-| `sync.context_groups` | `1` | task に含める前後の bilingual context |
-| `sync.structural_changes` | `"auto_safe"` | Markdown の見出しレベル変更や段落の追加・削除・分割・結合の処理方針 |
-| `sync.conflict_policy` | `"manual"` | conflict の解決方針 |
-| `stop.sync_pending` | `true` | 正常停止時の target-to-source 同期 |
-| `translation.backend` | `"codex_app_server"` | inference backend |
-| `translation.backends.codex_app_server.model` | `"gpt-5.6-luna"` | Codex model |
-| `translation.backends.codex_app_server.reasoning_effort` | `"low"` | Codex reasoning effort |
-| `translation.backends.codex_app_server.strict_isolation` | `true` | Codex 実行分離 |
-| `documents.fallback_to_plaintext` | `true` | route 解決時の Plaintext fallback |
-| `ui.show_progress` | `true` | 初期翻訳 batch の進捗表示 |
-
-### 既定上限
-
-| 設定 | 既定値 |
-|---|---:|
-| `limits.max_document_bytes` | 2 MiB |
-| `limits.max_units` | 2,000 |
-| `limits.max_task_input_chars` | 24,000 |
-| `limits.max_task_output_chars` | 24,000 |
-| `limits.initial_batch_chars` | 12,000 |
-| `limits.initial_batch_units` | 32 |
-
-### 環境変数
-
-| 変数 | 必須性 | 用途 | 例 |
-|---|---|---|---|
-| `CODEX_HOME` | 任意 | Codex user-level 設定 directory | `/home/user/.codex` |
-
-完全な既定設定、型、値域、動的 extension key は [`:help bilingua-configuration`](doc/bilingua.txt) を参照してください。設定 resolver は未知 key を警告し、型・値域の違反を `E_INVALID_ARGUMENT` として返します。
-
-## Limitations
-
-- 開発ステータスは Minimum Viable Product（MVP）です。[公開 release／tag](https://github.com/popura/bilingua.nvim/releases) はありません。
-- CI で検証する OS は Ubuntu です。ほかの OS の互換性と検証状況は確定していません。
-- 標準の文書処理は Plaintext と Markdown を対象とし、登録外 filetype は Plaintext へ fallback します。
-- Markdown Adapter は完全な CommonMark 実装ではありません。構造を安全に保持できない編集、曖昧な対応、未閉鎖の opaque block は conflict または invalid になります。
-- target buffer は `nofile`／`noswapfile`／persistent undo off の scratch buffer であり、訳文 file、sidecar、cache、database、transcript、resume state を保存しません。
-- `persistence.enabled = true` と `debug.log_payloads = true` は `E_INVALID_ARGUMENT` になります。`sync.conflict_policy` は `"manual"` だけを受理します。
-- conflict の自動 merge は行いません。`:BilinguaUseSource` または `:BilinguaUseJapanese` で正しい側を選択します。
-- 単一 unit は初期 batch 境界で分割されません。`limits.initial_batch_chars` を超える unit は `E_DOCUMENT_TOO_LARGE` になります。
-- Markdown Tree-sitter parser または同梱 query が利用できない場合、`documents.fallback_to_plaintext = true` は Plaintext を使い、`false` は `E_PARSE` になります。
-- `strict_isolation = true` は Codex experimental permission profile API を必要とし、`experimental_api = false` と併用できません。
-- `strict_isolation = false` は Codex 標準 `readOnly` sandbox を使い、隔離用一時 directory 外も読み取り対象になります。
-- `approvalPolicy = "never"` 単独は tool-disable option ではありません。完全な OS process 実行禁止が必要な環境では、Codex app-server process を外部 sandbox へ収容してください。
-- Codex app-server は選択 model に応じて document content を外部 OpenAI service へ送信する場合があります。Bilingua.nvim 自身がデータを保存しない設計は provider の retention、logging、cache を保証しません。
-- Codex home の `AGENTS.override.md`／`AGENTS.md` は model instruction に影響する場合があります。利用者は内容を確認してください。
-- 既定の `gpt-5.6-luna`／`low` は応答速度を優先します。複雑な文書で品質を
-  優先する場合は、reasoning effort を明示的に上げてください。
-- llama-server backend は loopback HTTP 専用です。remote endpoint、TLS、認証 header、redirect、server process の起動／停止には対応しません。
-- llama.cpp version、model 能力、chat template により Schema 制約や翻訳品質が変わります。Bilingua.nvim は server 側の request log、cache、model telemetry を制御しません。
-- Codex permission profile は llama-server process へ適用されません。local model の license、利用条件、文書の機密性、CPU／GPU／memory は利用者が管理します。
-- Codex／llama の live test は通常 CI に含まれません。
-- [非公開の脆弱性報告窓口](https://github.com/popura/bilingua.nvim/security) は設定されていません。公開 Issue には再現用 exploit、認証情報、機密文書を記載しないでください。
-
-## 開発手順
-
-### 開発環境の構築
-
-repository を clone し、repository root を作業 directory として使います。各 tool は利用環境の package manager または公式 installer で導入します。
-
-| Tool | 用途 |
+| 症状 | 確認すること |
 |---|---|
-| Git | repository の取得 |
-| Neovim 0.10 以上 | unit／contract／integration test |
-| StyLua 2.5.2 | format check |
-| Luacheck | lint |
-| Codex CLI 0.146.0 以上 | Codex schema check と opt-in live test |
-| `curl` | llama-server HTTP transport と opt-in live test |
-| llama-server | 利用者が起動する local live test server |
+| `:BilinguaStart` が見つからない | Neovim を再起動して `:echo exists(':BilinguaStart')` を実行します。`2` なら登録済みです。`0` なら[インストール先やプラグインの読み込み設定](#インストール)を確認します。 |
+| 翻訳を開始できない | 編集可能な通常のファイルで実行します。Codex では `codex login status`、llama-server ではサーバーの起動とモデル ID を確認し、原文で `:BilinguaRetry` を実行します。 |
+| `E_DOCUMENT_TOO_LARGE` が出る | 長い段落を空行で分けるか、ファイルを小さくします。文書全体や段落の上限は `:help bilingua-config-limits` で確認できます。 |
+| 自動で同期されない | `:BilinguaStatus` の `Auto sync` を見ます。`disabled` は手動設定です。`paused` ならエラーの原因を解消し、`:BilinguaRestartBackend` を実行します。 |
+| 訳文のウィンドウだけを閉じてしまった | 原文で `:BilinguaToggle` を実行すると再表示できます。バッファ自体を削除すると未同期の変更が失われます。 |
+| `:BilinguaStop` が完了しない | `!` や `×` を解消します。同期がタイムアウトした場合は訳文を確認して再度停止します。翻訳サービスの再起動中は完了を待ちます。 |
 
-```sh
-git clone https://github.com/popura/bilingua.nvim.git
-cd bilingua.nvim
-```
+## Markdown の扱い
 
-通常 test は fake app-server と local fixture を使います。
+Markdown では見出し、段落、リスト項目、引用文を翻訳します。コードブロック、表、数式ブロックなどはそのまま複製します。インラインコードや URL は翻訳中に保護します。
 
-### Test、format、lint
+Markdown 用の Tree-sitter パーサーや同梱クエリを利用できない場合、既定では警告を表示し、プレーンテキストとして扱います。**この場合、コードブロックや表も翻訳対象になり得ます。**
 
-repository root で次を実行します。
+プレーンテキストへの切り替えを防ぐには、翻訳を始める前に `setup()` に `documents = { fallback_to_plaintext = false }` を加えます。開始後は `:BilinguaStatus` の `Document adapter` で処理方法を確認できます。詳しくは `:help bilingua-markdown` を参照してください。
 
-```sh
-sh scripts/test.sh
-stylua --check lua plugin tests scripts/benchmark.lua scripts/benchmark_runner.lua scripts/live_codex_test.lua scripts/live_llama_test.lua scripts/live_llama_session_test.lua
-luacheck lua plugin tests scripts/benchmark.lua scripts/benchmark_runner.lua scripts/live_codex_test.lua scripts/live_llama_test.lua scripts/live_llama_session_test.lua
-nvim --headless -u NONE -c "helptags doc" -c "qa!"
-```
+## 文書の送信と保存
 
-成功時、test runner は各項目を `ok` として表示し、末尾に Test Anything Protocol（TAP）の plan `1..N` を出力します。format／lint／help tag command は終了 status 0 を返します。
+初期翻訳では文書の翻訳対象部分を、同期時には変更箇所の編集前後の内容と周辺の対訳を翻訳サービスに渡します。機密情報の自動検出や匿名化は行いません。
 
-### Benchmark
+Codex の隔離設定はローカルでの操作を制限します。モデルへの送信には適用されません。標準の llama-server 接続では、同じマシンで動くサーバーに HTTP で文書の内容を渡します。
 
-```sh
-sh scripts/benchmark.sh
-```
+Bilingua.nvim は訳文や翻訳履歴をファイルに保存しません。ローカルの llama-server を含め、各サービスが保持するログやキャッシュはそのサービスの設定に従います。詳しくは `:help bilingua-security` を参照してください。
 
-benchmark は Neovim version、unit 数、byte 数、反復数、min／median／max を出力します。
+## 詳細と問い合わせ
 
-### Codex schema check
-
-```sh
-sh scripts/check-codex-schema.sh
-```
-
-成功時は次の行で完了します。
-
-```text
-Codex app-server experimental schema exposes every method, field, and value required by Bilingua.nvim.
-```
-
-### Opt-in live test
-
-Codex live test は、認証済み Codex へ固定 marker を1回送り、`gpt-5.6-luna`／`low`、structured output、backend cleanup を確認します。実行前に、外部 service への送信と利用料金を確認してください。
-
-```sh
-BILINGUA_RUN_LIVE_CODEX=1 sh scripts/test-live-codex.sh
-```
-
-```text
-LIVE_CODEX_TEST passed model=gpt-5.6-luna effort=low open_ms=<number> request_ms=<number> response_content=omitted cleanup=ok
-```
-
-llama live test は、利用者が事前に起動した loopback server に対して初回翻訳と semantic patch（mapping group の変更を反対側へ反映する task）を一件ずつ実行し、protected token、timeout、backend cleanup を確認します。
-
-```sh
-BILINGUA_RUN_LIVE_LLAMA=1 \
-BILINGUA_LLAMA_SERVER_URL=http://127.0.0.1:8080 \
-BILINGUA_LLAMA_SERVER_MODEL=auto \
-sh scripts/test-live-llama.sh
-```
-
-```text
-LIVE_LLAMA_TEST passed open_ms=<number> initial_ms=<number> patch_ms=<number> model_id=omitted response_content=omitted cleanup=ok server_alive=yes
-```
-
-公開 Ex command、双方向同期、status、active request の強制停止を確認する smoke test も、同じ loopback server を使います。
-
-```sh
-BILINGUA_RUN_LIVE_LLAMA=1 \
-BILINGUA_LLAMA_SERVER_URL=http://127.0.0.1:8080 \
-BILINGUA_LLAMA_SERVER_MODEL=auto \
-sh scripts/test-live-llama-session.sh
-```
-
-```text
-LIVE_LLAMA_SESSION_TEST passed initial_ms=<number> source_sync_ms=<number> target_sync_ms=<number> cancel_ms=<number> model_id=omitted response_content=omitted protected_literals=ok status=ok cleanup=ok server_alive=yes
-```
-
-### 開発用環境変数
-
-| 変数 | 用途 |
-|---|---|
-| `BILINGUA_RUN_LIVE_CODEX=1` | 実 Codex request への明示 opt-in |
-| `BILINGUA_RUN_LIVE_LLAMA=1` | 実 llama-server request への明示 opt-in |
-| `BILINGUA_LLAMA_SERVER_URL` | live test の loopback endpoint。既定 `http://127.0.0.1:8080` |
-| `BILINGUA_LLAMA_SERVER_MODEL` | live test の model ID。既定 `auto` |
-| `BILINGUA_NVIM` | live test で使う Neovim executable の絶対 path |
-| `BILINGUA_BENCHMARK_UNITS` | benchmark の unit 数 |
-| `BILINGUA_BENCHMARK_ITERATIONS` | benchmark の反復数 |
-| `BILINGUA_BENCHMARK_PAYLOAD_BYTES` | benchmark の unit payload size |
-
-CI は format／lint、Neovim 0.10.4／stable の test、失敗を許容する nightly test、週次／手動の最新 Codex schema check を実行します。
-
-## Contributing
-
-この repository は個人プロジェクトです。maintainer は必要と判断した Issue と Pull Request を選んで確認します。
-
-1. [実装仕様](bilingua-nvim-implementation-spec.md) で変更対象の contract と受入条件を確認します。
-2. [用語集](TERMS.md) で既存の canonical term を確認します。
-3. 変更内容を示す unit／contract／integration test と実装を用意します。
-4. `Test、format、lint` の全 command を repository root で実行します。
-5. 利用者向けの挙動に合わせて README と [Neovim help](doc/bilingua.txt) を更新します。
-6. [Pull Request](https://github.com/popura/bilingua.nvim/pulls) へ変更理由、検証結果、互換性への影響を記載します。
-
-## サポートとセキュリティ
-
-### 問い合わせ窓口
-
-| 種別 | 窓口 | 件名と記載内容 |
-|---|---|---|
-| バグ報告 | [GitHub Issues](https://github.com/popura/bilingua.nvim/issues/new) | `[Bug]`、Neovim／backend／Codex または llama.cpp version、再現手順、期待結果、実際の結果、正規化済み error code |
-| 使用方法の質問 | [GitHub Issues](https://github.com/popura/bilingua.nvim/issues/new) | `[Question]`、利用目的、設定、実行 command、`:BilinguaStatus` の metadata |
-| 脆弱性報告 | `<SECURITY_CONTACT>` | 影響範囲、再現条件、緩和策、返信先 |
-
-`<SECURITY_CONTACT>` には公開前に非公開の Security Advisory URL または連絡先を設定してください。maintainer は必要と判断した問い合わせを選んで確認します。報告に含まれる文書本文、prompt、model response、認証情報は `<REDACTED>` へ置換してください。
-
-### セキュリティの要点
-
-- Bilingua.nvim は source／target を信頼境界外の document data として扱い、固定 instruction と JSON data を分離します。
-- Codex strict isolation は backend instance ごとに一時 directory と permission profile を作り、workspace read access をその directory へ限定し、network を off、environments を空に設定します。
-- Codex backend は ephemeral thread と instruction source を検証し、approval request を decline し、command／file change／Model Context Protocol（MCP）／web search／image view／subagent item を中断します。
-- model output は schema、task ID、revision、document structure、protected token、destination version の順で検証し、Editor adapter が適用します。
-- 認証には Codex CLI の公式認証または環境側の credential store を使い、設定例と報告には `<CODEX_CREDENTIAL>` を使います。
-- llama backend は HTTP endpoint を loopback に限定し、server process、model、chat template、model file の権限は利用者が管理します。
-
-詳細な信頼境界、privacy、resource cleanup は [`:help bilingua-security`](doc/bilingua.txt) を参照してください。
-
-## ライセンス
-
-Bilingua.nvim は Apache License 2.0 の下で提供します。配布条件は [LICENSE](LICENSE) を参照してください。
+- [Neovim ヘルプ](doc/bilingua.txt) — `:help bilingua` で開き、リンク上で `Ctrl-]` を押すと詳細へ移動できます。
+- [用語集](TERMS.md) · [開発・テストと貢献方法](CONTRIBUTING.md) · [Apache License 2.0](LICENSE)
+- [不具合の報告・使い方の質問](https://github.com/popura/bilingua.nvim/issues/new)には、再現手順、利用環境、エラーコードを添えてください。文書本文、認証情報、個人情報、脆弱性の詳細は公開しないでください。

@@ -1,9 +1,11 @@
 :BilinguaNext	bilingua.txt	/*:BilinguaNext*
 :BilinguaPrev	bilingua.txt	/*:BilinguaPrev*
 :BilinguaQuit	bilingua.txt	/*:BilinguaQuit*
+:BilinguaQuit!	bilingua.txt	/*:BilinguaQuit!*
 :BilinguaRestartBackend	bilingua.txt	/*:BilinguaRestartBackend*
 :BilinguaRetry	bilingua.txt	/*:BilinguaRetry*
 :BilinguaStart	bilingua.txt	/*:BilinguaStart*
+:BilinguaStart!	bilingua.txt	/*:BilinguaStart!*
 :BilinguaStatus	bilingua.txt	/*:BilinguaStatus*
 :BilinguaStop	bilingua.txt	/*:BilinguaStop*
 :BilinguaStop!	bilingua.txt	/*:BilinguaStop!*
@@ -27,6 +29,7 @@
 <Plug>(BilinguaUseSource)	bilingua.txt	/*<Plug>(BilinguaUseSource)*
 bilingua	bilingua.txt	/*bilingua*
 bilingua-api	bilingua.txt	/*bilingua-api*
+bilingua-codex	bilingua.txt	/*bilingua-codex*
 bilingua-codex-compatibility	bilingua.txt	/*bilingua-codex-compatibility*
 bilingua-commands	bilingua.txt	/*bilingua-commands*
 bilingua-config-debug	bilingua.txt	/*bilingua-config-debug*
@@ -41,11 +44,14 @@ bilingua-config-sync	bilingua.txt	/*bilingua-config-sync*
 bilingua-config-translation	bilingua.txt	/*bilingua-config-translation*
 bilingua-config-ui	bilingua.txt	/*bilingua-config-ui*
 bilingua-configuration	bilingua.txt	/*bilingua-configuration*
+bilingua-conflicts	bilingua.txt	/*bilingua-conflicts*
 bilingua-contents	bilingua.txt	/*bilingua-contents*
+bilingua-defaults	bilingua.txt	/*bilingua-defaults*
 bilingua-development	bilingua.txt	/*bilingua-development*
 bilingua-documents	bilingua.txt	/*bilingua-documents*
 bilingua-errors	bilingua.txt	/*bilingua-errors*
 bilingua-events	bilingua.txt	/*bilingua-events*
+bilingua-llama-errors	bilingua.txt	/*bilingua-llama-errors*
 bilingua-llama-server	bilingua.txt	/*bilingua-llama-server*
 bilingua-mappings	bilingua.txt	/*bilingua-mappings*
 bilingua-markdown	bilingua.txt	/*bilingua-markdown*
@@ -55,10 +61,12 @@ bilingua-protected-tokens	bilingua.txt	/*bilingua-protected-tokens*
 bilingua-quick-start	bilingua.txt	/*bilingua-quick-start*
 bilingua-registry	bilingua.txt	/*bilingua-registry*
 bilingua-requirements	bilingua.txt	/*bilingua-requirements*
+bilingua-save	bilingua.txt	/*bilingua-save*
 bilingua-security	bilingua.txt	/*bilingua-security*
 bilingua-setup	bilingua.txt	/*bilingua-setup*
 bilingua-status	bilingua.txt	/*bilingua-status*
 bilingua-synchronization	bilingua.txt	/*bilingua-synchronization*
 bilingua-translation-backend-options	bilingua.txt	/*bilingua-translation-backend-options*
 bilingua-translation-backends	bilingua.txt	/*bilingua-translation-backends*
+bilingua-troubleshooting	bilingua.txt	/*bilingua-troubleshooting*
 bilingua.txt	bilingua.txt	/*bilingua.txt*
