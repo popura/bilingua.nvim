@@ -634,10 +634,15 @@ function Hybrid:reconcile(request)
     for _, provisional_id in ipairs(relation.provisional_new_ids) do
       stable_new_ids[#stable_new_ids + 1] = provisional_to_stable[provisional_id]
     end
+    local changed_structure = #relation.old_ids == 1
+      and #stable_new_ids == 1
+      and structural_key(previous.units[relation.old_ids[1]])
+        ~= structural_key(snapshot.units[stable_new_ids[1]])
     report.matches[#report.matches + 1] = {
       old_ids = deep_copy(relation.old_ids),
       new_ids = stable_new_ids,
       kind = relation.kind,
+      structural_change = changed_structure or nil,
       confidence = relation.confidence,
       reason = relation.reason,
     }
@@ -651,7 +656,7 @@ function Hybrid:reconcile(request)
     else
       report.ambiguous = true
     end
-    if relation.kind ~= "same" then
+    if relation.kind ~= "same" or changed_structure then
       for _, old_id in ipairs(relation.old_ids) do
         if not affected_old[old_id] then
           affected_old[old_id] = true

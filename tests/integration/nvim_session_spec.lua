@@ -392,3 +392,34 @@ test.it("keeps concurrent headless Sessions isolated", function()
     pcall(vim.api.nvim_win_close, second_source_window, true)
   end
 end)
+
+test.it("flushes a target edit before its scheduled on_lines callback on normal stop", function()
+  local active, editor, service, source = start_session("session:immediate-stop", "Hello")
+  active.config.stop.sync_pending = true
+  local target = editor.target_buf
+  vim.cmd("silent s/こんにちは/こんにちは！/")
+  test.eq(0, #active.pending_changes.target)
+  assert(active:stop({ force = false }))
+  test.eq("Hello!", buffer_text(source))
+  test.eq(2, #service.submitted)
+  test.eq("stopped", active.state)
+  test.eq(false, vim.api.nvim_buf_is_valid(target))
+  vim.api.nvim_buf_delete(source, { force = true })
+end)
+
+test.it("checks both buffers before stopping with undelivered edits", function()
+  local active, editor, service, source = start_session("session:immediate-conflict", "Hello")
+  active.config.stop.sync_pending = true
+  local target = editor.target_buf
+  vim.api.nvim_buf_set_lines(source, 0, -1, true, { "Changed" })
+  vim.api.nvim_buf_set_lines(target, 0, -1, true, { "手動訳" })
+  local stopped, err = active:stop({ force = false })
+  test.eq(nil, stopped)
+  test.eq("E_CONFLICT", err.code)
+  test.eq("ready", active.state)
+  test.eq("Changed", buffer_text(source))
+  test.eq("手動訳", buffer_text(target))
+  test.eq(1, #service.submitted)
+  assert(active:stop({ force = true }))
+  vim.api.nvim_buf_delete(source, { force = true })
+end)

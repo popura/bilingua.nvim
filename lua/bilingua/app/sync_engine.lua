@@ -31,7 +31,7 @@ local function structural_ids(report)
   local previous_ids = {}
   local current_ids = {}
   for _, match in ipairs(report.matches) do
-    if match.kind ~= "same" and match.kind ~= "edited" then
+    if document.is_structural_match(match) then
       for _, unit_id in ipairs(match.old_ids or {}) do
         previous_ids[unit_id] = true
       end
@@ -70,6 +70,7 @@ function SyncEngine.new(components)
     config = components.config,
     get_session_state = components.get_session_state,
     on_update = components.on_update,
+    on_stale = components.on_stale,
     on_event = components.on_event or function() end,
     source_snapshot = components.source_snapshot,
     target_snapshot = components.target_snapshot,
@@ -113,6 +114,11 @@ function SyncEngine:publish_conflicts()
   for _, group_id in ipairs(self.graph.order) do
     local group = self.graph.groups[group_id]
     if group.state == "conflict" then
+      if group.inflight_task_id then
+        group.inflight_task_id = nil
+        group.inflight_revision = nil
+        self.task_queue:cancel_active(group_id)
+      end
       active[group_id] = true
       if not self.active_conflicts[group_id] then
         self:notify(
@@ -131,8 +137,29 @@ function SyncEngine:snapshot(side)
   return side == "source" and self.source_snapshot or self.target_snapshot
 end
 
-function SyncEngine:set_snapshot(side, snapshot)
+local function language_for_units(snapshot, ids)
+  local language
+  for _, id in ipairs(ids) do
+    local current = snapshot.units[id].language
+    if language and current ~= language then
+      return "mul"
+    end
+    language = current
+  end
+  return language
+end
+
+function SyncEngine:set_tracked_snapshot(side, report)
+  local snapshot = report.snapshot
   if side == "source" then
+    if self.config.source_language == "auto" then
+      -- A reparse only has the document language. Restore the detection for each
+      -- tracked unit before hashing fragments, including after a reverse translation.
+      for id, old_ids in pairs(report.new_to_old or {}) do
+        local unit = snapshot.units[id]
+        unit.language = language_for_units(self.source_snapshot, old_ids) or unit.language
+      end
+    end
     self.source_snapshot = snapshot
   else
     self.target_snapshot = snapshot
@@ -241,8 +268,8 @@ function SyncEngine:publish()
   self:publish_conflicts()
 end
 
-function SyncEngine:refresh_group_states(changed_side)
-  for _, group_id in ipairs(self.graph.order) do
+function SyncEngine:refresh_group_states(changed_side, group_ids)
+  for _, group_id in ipairs(group_ids or self.graph.order) do
     local group = self.graph.groups[group_id]
     local source, source_error = self:current_fragment("source", group)
     if not source then
@@ -332,12 +359,12 @@ function SyncEngine:process_side(side, changes)
 
   local structural = false
   for _, match in ipairs(report.matches) do
-    if match.kind ~= "same" and match.kind ~= "edited" then
+    if document.is_structural_match(match) then
       structural = true
       break
     end
   end
-  self:set_snapshot(side, report.snapshot)
+  self:set_tracked_snapshot(side, report)
   if structural then
     local graph, alignment_error = self.aligner:reconcile({
       graph = self.graph,
@@ -473,7 +500,8 @@ function SyncEngine:create_task(group, authoritative_side)
     kind = authoritative_side and "resolve_conflict"
       or (structural and "propagate_structure" or "propagate_edit"),
     direction = edited_side == "source" and "source_to_target" or "target_to_source",
-    source_language = self.source_snapshot.language,
+    source_language = language_for_units(self.source_snapshot, group.source_unit_ids)
+      or self.source_snapshot.language,
     target_language = self.target_snapshot.language,
     mapping_group_id = group.id,
     baseline = group.baseline,
@@ -491,8 +519,8 @@ function SyncEngine:create_task(group, authoritative_side)
     revision = edited_side == "source" and group.source_revision or group.target_revision,
     metadata = {
       expected_versions = {
-        source = self.editor:get_version("source"),
-        target = self.editor:get_version("target"),
+        source = self.source_snapshot.editor_version,
+        target = self.target_snapshot.editor_version,
       },
       edited_hash = edited_after.text_hash,
       destination_hash = destination_before.text_hash,
@@ -501,20 +529,7 @@ function SyncEngine:create_task(group, authoritative_side)
   return task
 end
 
-function SyncEngine:result_is_current(group, task)
-  local state = self.get_session_state()
-  if (state ~= "ready" and state ~= "stopping") or group.inflight_task_id ~= task.task_id then
-    return false
-  end
-  if group.inflight_revision ~= task.revision then
-    return false
-  end
-  if
-    self.editor:get_version("source") ~= task.metadata.expected_versions.source
-    or self.editor:get_version("target") ~= task.metadata.expected_versions.target
-  then
-    return false
-  end
+function SyncEngine:task_fragments_match(group, task)
   local edited, edited_error = self:current_fragment(task.edited_side, group)
   if not edited or edited_error or edited.text_hash ~= task.metadata.edited_hash then
     return false
@@ -524,6 +539,40 @@ function SyncEngine:result_is_current(group, task)
   return destination
     and not destination_error
     and destination.text_hash == task.metadata.destination_hash
+end
+
+function SyncEngine:result_is_current(group, task)
+  local state = self.get_session_state()
+  return (state == "ready" or state == "stopping")
+    and group.state ~= "conflict"
+    and group.inflight_task_id == task.task_id
+    and group.inflight_revision == task.revision
+    and self.editor:get_version("source") == task.metadata.expected_versions.source
+    and self.editor:get_version("target") == task.metadata.expected_versions.target
+    and self:task_fragments_match(group, task)
+end
+
+function SyncEngine:can_retry_unchanged(group, task)
+  local changed = false
+  for _, side in ipairs({ "source", "target" }) do
+    local snapshot = self:snapshot(side)
+    if self.editor:get_version(side) ~= snapshot.editor_version then
+      -- :write can advance changedtick without an on_lines event. Only refresh
+      -- the version when the entire buffer still matches its parsed text.
+      local current = self.editor:get_document(side)
+      if
+        not current
+        or not snapshot.adapter_state
+        or current.text ~= snapshot.adapter_state.text
+        or current.filetype ~= snapshot.filetype
+      then
+        return false
+      end
+      snapshot.editor_version = current.version
+    end
+    changed = changed or snapshot.editor_version ~= task.metadata.expected_versions[side]
+  end
+  return changed and self:task_fragments_match(group, task)
 end
 
 function SyncEngine:insertion_hints(group, destination_side)
@@ -584,10 +633,10 @@ function SyncEngine:refresh_after_apply(side, changed_ranges, preferred_group_id
   if not report then
     return nil, tracking_error
   end
-  self:set_snapshot(side, report.snapshot)
+  self:set_tracked_snapshot(side, report)
   local structural = false
   for _, match in ipairs(report.matches) do
-    if match.kind ~= "same" and match.kind ~= "edited" then
+    if document.is_structural_match(match) then
       structural = true
       break
     end
@@ -627,9 +676,14 @@ function SyncEngine:apply_result(group, task, result)
     return nil, errors.new(errors.codes.STALE_RESULT, "Translation result is stale", true)
   end
 
+  local valid, coverage_error =
+    document.validate_replacements(task.edited_after.units, result.replacement_units)
+  if not valid then
+    return nil, coverage_error
+  end
   local output_size = 0
-  for _, replacement in ipairs(result.replacement_units or {}) do
-    local length, length_error = utf8.length(replacement.content_text or "")
+  for _, replacement in ipairs(result.replacement_units) do
+    local length, length_error = utf8.length(replacement.content_text)
     if not length then
       return nil,
         errors.new(
@@ -682,6 +736,9 @@ function SyncEngine:apply_result(group, task, result)
     "bilingua-sync"
   )
   if not applied then
+    if apply_error and apply_error.code == errors.codes.APPLY_VERSION_MISMATCH then
+      return nil, errors.new(errors.codes.STALE_RESULT, "Destination version changed", true)
+    end
     return nil, apply_error
   end
   local refreshed, refresh_error = self:refresh_after_apply(destination_side, edits, group.id)
@@ -837,6 +894,18 @@ function SyncEngine:sync_mirror_group(group, authoritative_side)
   return true
 end
 
+local function release_task(group, task)
+  group.inflight_revision = nil
+  group.inflight_task_id = nil
+  if group.state == "syncing_source_to_target" or group.state == "syncing_target_to_source" then
+    if task.kind == "resolve_conflict" then
+      group.state = "conflict"
+    else
+      group.state = task.edited_side == "source" and "dirty_source" or "dirty_target"
+    end
+  end
+end
+
 function SyncEngine:sync_group(group, authoritative_side, priority)
   local resolvable_conflict = group.state == "conflict" and authoritative_side ~= nil
   if
@@ -892,11 +961,45 @@ function SyncEngine:sync_group(group, authoritative_side, priority)
     current_group.inflight_task_id = task.task_id
     self:publish()
     self:notify("BilinguaSyncStarted", current_group, task)
+    if item.cancelled then
+      return
+    end
 
     local terminal = false
+    local function fail(err, invalid)
+      completion_error = err
+      local latest = self.graph.groups[group_id]
+      local stale = err and err.code == errors.codes.STALE_RESULT
+      local retry = false
+      if latest and latest.inflight_task_id == task.task_id then
+        release_task(latest, task)
+        if stale then
+          retry = latest.state == "dirty_source" or latest.state == "dirty_target"
+        else
+          if err and err.code == errors.codes.CONFLICT then
+            latest.state = "conflict"
+          elseif invalid then
+            latest.state = "invalid"
+          end
+          self.last_error = err
+        end
+        self:publish()
+      end
+      self:notify_error(latest, task, err)
+      if retry and self:can_retry_unchanged(latest, task) then
+        -- Keep explicit SyncAll/Stop work, but avoid invalidating parallel retries again.
+        item.exclusive = true
+        return done(true)
+      end
+      done()
+      if retry and self.on_stale then
+        self.on_stale(task.edited_side)
+      end
+    end
+
     local callbacks = {
       on_complete = function(result)
-        if terminal then
+        if terminal or item.cancelled then
           return
         end
         terminal = true
@@ -909,44 +1012,18 @@ function SyncEngine:sync_group(group, authoritative_side, priority)
           err = errors.new(errors.codes.STALE_RESULT, "The mapping group no longer exists", true)
         end
         if not ok then
-          completion_error = err
-          latest_group = self.graph.groups[group_id]
-          if latest_group and latest_group.inflight_task_id == task.task_id then
-            latest_group.inflight_revision = nil
-            latest_group.inflight_task_id = nil
-            if err and err.code == errors.codes.STALE_RESULT then
-              latest_group.state = task.edited_side == "source" and "dirty_source" or "dirty_target"
-            else
-              latest_group.state = "invalid"
-              self.last_error = err
-            end
-            self:publish()
-          end
-          self:notify_error(latest_group, task, err)
-        else
-          self:notify("BilinguaSyncCompleted", self.graph.groups[group_id], task)
+          return fail(err, true)
         end
+        self:notify("BilinguaSyncCompleted", self.graph.groups[group_id], task)
         done()
       end,
       on_error = function(err)
-        if terminal then
+        if terminal or item.cancelled then
           return
         end
         terminal = true
         self.active_jobs[task.task_id] = nil
-        completion_error = err
-        local latest_group = self.graph.groups[group_id]
-        if latest_group and latest_group.inflight_task_id == task.task_id then
-          latest_group.inflight_revision = nil
-          latest_group.inflight_task_id = nil
-          latest_group.state = task.edited_side == "source" and "dirty_source" or "dirty_target"
-          if not err or err.code ~= errors.codes.STALE_RESULT then
-            self.last_error = err
-          end
-          self:publish()
-        end
-        self:notify_error(latest_group, task, err)
-        done()
+        fail(err, false)
       end,
       is_current = function()
         local latest_group = self.graph.groups[group_id]
@@ -994,9 +1071,7 @@ function SyncEngine:sync_group(group, authoritative_side, priority)
     self.active_jobs[task.task_id] = nil
     local current_group = self.graph.groups[group_id]
     if current_group and current_group.inflight_task_id == task.task_id then
-      current_group.inflight_revision = nil
-      current_group.inflight_task_id = nil
-      current_group.state = task.edited_side == "source" and "dirty_source" or "dirty_target"
+      release_task(current_group, task)
       self:publish()
     end
   end
@@ -1014,21 +1089,34 @@ function SyncEngine:sync_group(group, authoritative_side, priority)
   return true
 end
 
-function SyncEngine:sync_all(pending_changes)
-  if self.get_session_state() ~= "ready" then
-    return nil,
-      errors.new(errors.codes.SESSION_STATE, "Synchronization requires a ready session", false)
-  end
-
+function SyncEngine:process_pending(pending_changes)
   for _, side in ipairs({ "source", "target" }) do
-    local changes = pending_changes[side]
-    if #changes > 0 then
+    local changes = pending_changes[side] or {}
+    -- A command can run before the editor delivers its scheduled change notification.
+    if #changes > 0 or self.editor:get_version(side) ~= self:snapshot(side).editor_version then
       local processed, process_error = self:process_side(side, changes)
       if not processed then
         return nil, process_error
       end
       pending_changes[side] = {}
     end
+  end
+  -- A newly detected conflict may have freed a slot. Wait for both sides to be
+  -- current before starting the next queued translation.
+  if self.get_session_state() == "ready" then
+    self.task_queue:pump()
+  end
+  return true
+end
+
+function SyncEngine:sync_all(pending_changes)
+  if self.get_session_state() ~= "ready" then
+    return nil,
+      errors.new(errors.codes.SESSION_STATE, "Synchronization requires a ready session", false)
+  end
+  local processed, process_error = self:process_pending(pending_changes)
+  if not processed then
+    return nil, process_error
   end
 
   self.last_error = nil
@@ -1090,7 +1178,7 @@ function SyncEngine:retry_group(group_id, priority)
     return nil, errors.new(errors.codes.INVALID_ARGUMENT, "The mapping group does not exist", false)
   end
 
-  local refreshed, refresh_error = self:refresh_group_states(nil)
+  local refreshed, refresh_error = self:refresh_group_states(nil, { group_id })
   if not refreshed then
     return nil, refresh_error
   end
@@ -1157,15 +1245,9 @@ function SyncEngine:sync_for_stop(pending_changes, sync_pending, callback)
 
   self.last_error = nil
   self.task_queue.last_error = nil
-  for _, side in ipairs({ "source", "target" }) do
-    local changes = pending_changes[side] or {}
-    if #changes > 0 then
-      local processed, process_error = self:process_side(side, changes)
-      if not processed then
-        return nil, process_error
-      end
-      pending_changes[side] = {}
-    end
+  local processed, process_error = self:process_pending(pending_changes)
+  if not processed then
+    return nil, process_error
   end
 
   for _, group_id in ipairs(self.graph.order) do
@@ -1182,6 +1264,15 @@ function SyncEngine:sync_for_stop(pending_changes, sync_pending, callback)
           "Session has unsynchronized Japanese changes and stop.sync_pending is disabled",
           false
         )
+    end
+  end
+
+  -- Cancel source-only work only after preflight. A rejected stop keeps the
+  -- session open, including unrelated work already waiting in the queue.
+  for _, group_id in ipairs(self.graph.order) do
+    local state = self.graph.groups[group_id].state
+    if state == "syncing_source_to_target" or state == "dirty_source" then
+      self.task_queue:cancel(group_id)
     end
   end
 
@@ -1229,6 +1320,14 @@ function SyncEngine:resolve_conflict(group_id, authoritative_side)
       )
   end
   return self:sync_group(group, authoritative_side, 100)
+end
+
+function SyncEngine:recover_after_stop(err)
+  if err.code == errors.codes.BACKEND_TIMEOUT then
+    self.task_queue:cancel_all()
+  else
+    self.task_queue:pump()
+  end
 end
 
 function SyncEngine:dispose()

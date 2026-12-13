@@ -36,6 +36,7 @@ function TaskQueue:cancel_active(key)
     return false
   end
   record.settled = true
+  record.item.cancelled = true
   self.active_by_key[key] = nil
   self.active_count = self.active_count - 1
   if record.handle and type(record.handle.cancel) == "function" then
@@ -45,7 +46,22 @@ function TaskQueue:cancel_active(key)
   return true
 end
 
+function TaskQueue:cancel(key)
+  local waiting = self.pending_by_key[key]
+  if waiting then
+    self.pending_by_key[key] = nil
+    waiting.cancelled = true
+    invoke_cancel(waiting)
+  end
+  self:cancel_active(key)
+end
+
 function TaskQueue:next_pending()
+  for _, record in pairs(self.active_by_key) do
+    if record.item.exclusive then
+      return nil
+    end
+  end
   local best_index
   local best
   for index, item in ipairs(self.pending) do
@@ -60,7 +76,7 @@ function TaskQueue:next_pending()
       end
     end
   end
-  if not best then
+  if not best or (best.exclusive and self.active_count > 0) then
     return nil
   end
   table.remove(self.pending, best_index)
@@ -85,7 +101,7 @@ function TaskQueue:pump()
       self.active_by_key[item.key] = record
       self.active_count = self.active_count + 1
 
-      local function done()
+      local function done(retry)
         if record.settled then
           return
         end
@@ -94,7 +110,11 @@ function TaskQueue:pump()
           self.active_by_key[item.key] = nil
           self.active_count = self.active_count - 1
         end
-        self:pump()
+        if retry == true and not self.closed then
+          self:enqueue(item)
+        else
+          self:pump()
+        end
       end
 
       local ran, handle = pcall(item.run, done)
@@ -134,14 +154,7 @@ function TaskQueue:enqueue(item)
       )
   end
 
-  local waiting = self.pending_by_key[item.key]
-  if waiting then
-    waiting.cancelled = true
-    invoke_cancel(waiting)
-  end
-  if self.active_by_key[item.key] then
-    self:cancel_active(item.key)
-  end
+  self:cancel(item.key)
   self.sequence = self.sequence + 1
   item.priority = item.priority or 0
   item.sequence = self.sequence
@@ -211,11 +224,7 @@ function TaskQueue:when_idle(callback)
   return true
 end
 
-function TaskQueue:close()
-  if self.closed then
-    return true
-  end
-  self.closed = true
+function TaskQueue:cancel_all()
   for _, item in pairs(self.pending_by_key) do
     item.cancelled = true
     invoke_cancel(item)
@@ -230,6 +239,13 @@ function TaskQueue:close()
     self:cancel_active(key)
   end
   self:notify_idle()
+end
+
+function TaskQueue:close()
+  if not self.closed then
+    self.closed = true
+    self:cancel_all()
+  end
   return true
 end
 

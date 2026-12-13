@@ -163,7 +163,15 @@ function Session:handle_sync_event(event, data, err)
   end
 end
 
+function Session:dispose_subscriptions()
+  for _, subscription in ipairs(self.subscriptions) do
+    subscription:dispose()
+  end
+  self.subscriptions = {}
+end
+
 function Session:fail_start(err, callback)
+  self.start_callback = nil
   if self.initial_runner then
     self.initial_runner:cancel()
     self.initial_runner = nil
@@ -175,6 +183,7 @@ function Session:fail_start(err, callback)
   self:update_initial_progress(nil)
   self.state = "failed"
   self.health = "degraded"
+  self:dispose_subscriptions()
   local close_called, close_failure = pcall(
     self.translator.close,
     self.translator,
@@ -238,6 +247,9 @@ function Session:submit_initial_batches(source_document, callback)
     max_concurrency = self.config.sync and self.config.sync.max_concurrency or 1,
     active_jobs = self.active_jobs,
     get_source_version = function()
+      if not self.editor:get_version("target") then
+        return nil
+      end
       return self.editor:get_version("source")
     end,
     make_task = function(unit_ids)
@@ -258,6 +270,9 @@ function Session:submit_initial_batches(source_document, callback)
     end,
     on_stale = function()
       self.initial_runner = nil
+      if self:stop_if_detached() then
+        return
+      end
       self:update_initial_progress(nil)
       self:schedule_initial_restart(callback)
     end,
@@ -423,6 +438,16 @@ function Session:schedule_sync(side, immediate)
   end)
 end
 
+function Session:stop_if_detached()
+  for _, side in ipairs({ "source", "target" }) do
+    if not self.editor:get_version(side) then
+      self:handle_editor_detach(side)
+      return true
+    end
+  end
+  return false
+end
+
 function Session:handle_editor_detach(side)
   if self.auto_dispose_started or self.state == "stopped" then
     return
@@ -492,6 +517,11 @@ function Session:on_editor_change(change)
     end
     return
   end
+  local snapshot = change.side == "source" and self.source_snapshot or self.target_snapshot
+  if not change.full_reload and snapshot and change.version == snapshot.editor_version then
+    -- A synchronous command already read this edit before on_lines was delivered.
+    return
+  end
   local pending = self.pending_changes[change.side]
   pending[#pending + 1] = change
   if self.config.sync.automatic then
@@ -532,6 +562,11 @@ function Session:create_sync_engine(translator)
     end,
     on_update = function(source, target, graph)
       self.source_snapshot, self.target_snapshot, self.mapping_graph = source, target, graph
+    end,
+    on_stale = function(side)
+      if self.state == "ready" and self.config.sync.automatic and not next(self.sync_timers) then
+        self:schedule_sync(side, false)
+      end
     end,
     on_event = function(event, data, err)
       self:handle_sync_event(event, data, err)
@@ -634,11 +669,11 @@ function Session:complete_initial_start(source_document, result, callback)
   self.editor:set_unit_anchors("target", self.target_snapshot)
   self:update_initial_progress(nil)
   self.editor:render_group_states(self.mapping_graph)
-  self:install_subscriptions()
   self.editor:set_target_modifiable(true)
   self.state = "ready"
   self.health = "healthy"
   self.automatic_sync_paused = false
+  self.start_callback = nil
   callback(true)
 end
 
@@ -657,15 +692,24 @@ function Session:start(callback)
     return self:fail_start(validation_error or source_error, callback)
   end
 
+  self.start_callback = callback
   self.state = "starting_backend"
   self.editor:create_target_view(
     { target_language = self.config.target_language },
-    function(_, view_error)
+    function(view, view_error)
+      if self.state ~= "starting_backend" then
+        return
+      end
       if view_error then
         return self:fail_start(view_error, callback)
       end
+      self.target_buf = view.target_buf
+      self:install_subscriptions()
 
       self.translator:open(function(opened, open_error)
+        if self.state ~= "starting_backend" or self:stop_if_detached() then
+          return
+        end
         if not opened then
           return self:fail_start(open_error, callback)
         end
@@ -820,15 +864,9 @@ function Session:sync_current(buffer)
         false
       )
   end
-  for _, side in ipairs({ "source", "target" }) do
-    local changes = self.pending_changes[side]
-    if #changes > 0 then
-      local processed, process_error = self.sync_engine:process_side(side, changes)
-      if not processed then
-        return nil, process_error
-      end
-      self.pending_changes[side] = {}
-    end
+  local processed, process_error = self.sync_engine:process_pending(self.pending_changes)
+  if not processed then
+    return nil, process_error
   end
   local group_id, group_error = self:current_group_id(buffer)
   if not group_id then
@@ -1136,16 +1174,22 @@ function Session:cancel_start_work()
     end
   end
   self.active_jobs = {}
+  if self.start_callback then
+    local callback = self.start_callback
+    self.start_callback = nil
+    pcall(
+      callback,
+      nil,
+      errors.new(errors.codes.BACKEND_CANCELLED, "Session start was cancelled", false)
+    )
+  end
 end
 
 function Session:finalize_stop(callback)
   if self.sync_engine then
     self.sync_engine:dispose()
   end
-  for _, subscription in ipairs(self.subscriptions) do
-    subscription:dispose()
-  end
-  self.subscriptions = {}
+  self:dispose_subscriptions()
   self.editor:dispose({ force = true })
   self.mapping_graph = nil
   self.source_snapshot = nil
@@ -1175,6 +1219,9 @@ function Session:settle_stop_failure(operation, err, recovery_state)
   self.health = "degraded"
   self.last_error = err
   self.editor:set_target_modifiable(recovery_state == "ready")
+  if recovery_state == "ready" and self.sync_engine then
+    self.sync_engine:recover_after_stop(err)
+  end
   if operation.synchronous then
     operation.immediate_error = err
   end
@@ -1197,6 +1244,7 @@ function Session:close_for_stop(operation)
   if self.stop_operation ~= operation or operation.settled then
     return
   end
+  operation.closing = true
   local service = self.translator
   if not service then
     self:settle_stop_success(operation)
@@ -1250,7 +1298,7 @@ function Session:start_stop_timeout(operation)
     self:settle_stop_failure(
       operation,
       errors.new(errors.codes.BACKEND_TIMEOUT, "Session stop timed out", true),
-      "failed"
+      operation.closing and "failed" or "ready"
     )
   end)
   if self.stop_operation == operation and not operation.settled then
@@ -1279,6 +1327,14 @@ function Session:stop(options, callback)
         false
       )
   end
+  if not force and (self.backend_restarting or not self.sync_engine) then
+    return nil,
+      errors.new(
+        errors.codes.SESSION_STATE,
+        "Normal stop requires a working sync engine. Finish or retry the backend restart.",
+        true
+      )
+  end
 
   self:cancel_backend_restart(
     errors.new(
@@ -1288,7 +1344,6 @@ function Session:stop(options, callback)
     )
   )
 
-  local previous_state = self.state
   local operation = {
     callback = callback,
     force = force,
@@ -1306,8 +1361,6 @@ function Session:stop(options, callback)
     if self.sync_engine then
       self.sync_engine:dispose()
     end
-    self:close_for_stop(operation)
-  elseif previous_state == "failed" or not self.sync_engine then
     self:close_for_stop(operation)
   else
     local stop_config = self.config.stop or {}

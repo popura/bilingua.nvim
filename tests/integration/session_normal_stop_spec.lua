@@ -144,3 +144,79 @@ test.it("does not translate source-only work during normal stop", function()
   test.eq("stopped", session.state)
   test.eq(true, editor.disposed)
 end)
+
+test.it("keeps the original paragraph and target on a spurious deletion during stop", function()
+  for _, missing in ipairs({ true, false }) do
+    local editor = fake_editor.new("Hello", "text")
+    local translator = fake_translation.new(function(task)
+      local result = response(task)
+      if task.kind ~= "initial_translate" then
+        if missing then
+          result.replacement_units = {}
+        else
+          result.replacement_units[1].content_text = ""
+        end
+      end
+      return result
+    end)
+    local session = new_session(editor, translator)
+    session:start(function(ok, err)
+      assert(ok, err and err.message)
+    end)
+    editor.documents.target.text = "変更"
+    editor.documents.target.version = editor.documents.target.version + 1
+    editor.subscriptions.target({ side = "target", origin = "user", ranges = {} })
+
+    local stopped, err = session:stop({ force = false })
+    test.eq("Hello", editor.documents.source.text)
+    test.eq(nil, stopped)
+    test.eq("E_INVALID_OUTPUT", err.code)
+    test.eq(false, editor.disposed)
+    test.eq(true, editor.target_modifiable)
+    test.eq("変更", editor.documents.target.text)
+  end
+end)
+
+test.it(
+  "retries an unsynchronized target after a timeout and ignores the expired response",
+  function()
+    local editor = fake_editor.new("Hello", "text")
+    local translator = deferred_translation.new(response, function(task)
+      return task.kind ~= "initial_translate"
+    end)
+    local expire
+    local scheduler = {
+      defer = function(_, _, callback)
+        expire = callback
+        return { cancel = function() end }
+      end,
+    }
+    local session = new_session(editor, translator, scheduler)
+    session:start(function(ok, err)
+      assert(ok, err and err.message)
+    end)
+    editor.documents.target.text = "手動訳"
+    editor.documents.target.version = editor.documents.target.version + 1
+    local failure
+    assert(session:stop({}, function(_, err)
+      failure = err
+    end))
+    test.eq("stopping", session.state)
+    expire()
+    test.eq("E_BACKEND_TIMEOUT", failure.code)
+    test.eq("ready", session.state)
+    test.eq(true, editor.target_modifiable)
+    test.eq(true, translator.pending[1].handle.cancelled)
+    test.eq("手動訳", editor.documents.target.text)
+    assert(session:stop({}))
+    test.eq("stopping", session.state)
+    test.eq(false, editor.disposed)
+    test.eq(3, #translator.submitted)
+    translator:complete_next()
+    test.eq("Hello", editor.documents.source.text)
+    test.eq(false, editor.disposed)
+    translator:complete_next()
+    test.eq("Hello!", editor.documents.source.text)
+    test.eq(true, editor.disposed)
+  end
+)

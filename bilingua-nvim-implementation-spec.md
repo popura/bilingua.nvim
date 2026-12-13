@@ -1,5 +1,7 @@
 # `bilingua.nvim` 実装仕様書
 
+導入と基本操作は [README](README.md)、現在のコマンドと設定は [Neovim ヘルプ](doc/bilingua.txt) を参照してください。この仕様書は実装とテストのための設計資料です。
+
 | 項目 | 内容 |
 |---|---|
 | 文書ID | BLG-SPEC-001 |

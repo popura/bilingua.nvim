@@ -136,7 +136,9 @@ function Coordinator:release_session(session, err)
     return false
   end
   session._bilingua_released = true
-  self.pending_by_source[session.source_buf] = nil
+  if self.pending_by_source[session.source_buf] == session then
+    self.pending_by_source[session.source_buf] = nil
+  end
   self.sessions:remove(session)
   self.last_runtime_notifications[session] = nil
   if type(self.environment.session_removed) == "function" then
@@ -200,10 +202,14 @@ function Coordinator:begin_start(source_buf, options, callback)
   local completed = false
   local completion_error
   local start_called, start_exception = pcall(session.start, session, function(started, start_error)
-    if completed then
+    if completed or self.pending_by_source[source_buf] ~= session then
       return
     end
     completed = true
+    if not started and session.state == "stopping" then
+      invoke(callback, nil, start_error)
+      return
+    end
     self.pending_by_source[source_buf] = nil
     if not started then
       completion_error = start_error
@@ -279,6 +285,18 @@ function Coordinator:stop_session(session, options, callback)
   return true
 end
 
+function Coordinator:session_for_buffer(buffer)
+  local session = self.sessions:for_buffer(buffer) or self.pending_by_source[buffer]
+  if session then
+    return session
+  end
+  for _, pending in pairs(self.pending_by_source) do
+    if pending.target_buf == buffer then
+      return pending
+    end
+  end
+end
+
 function Coordinator:start(options, callback)
   local resolved = options or {}
   if type(resolved) ~= "table" then
@@ -288,7 +306,7 @@ function Coordinator:start(options, callback)
     return nil, argument_error
   end
   local source_buf = resolved.source_buf or self.environment.current_buffer()
-  local existing = self.sessions:for_buffer(source_buf) or self.pending_by_source[source_buf]
+  local existing = self:session_for_buffer(source_buf)
   if not existing then
     return self:begin_start(source_buf, resolved, callback)
   end
@@ -305,7 +323,7 @@ function Coordinator:start(options, callback)
       invoke(callback, nil, err)
       return
     end
-    local started, start_error = self:begin_start(source_buf, resolved, callback)
+    local started, start_error = self:begin_start(existing.source_buf, resolved, callback)
     if not started then
       replacement_error = start_error
     end
@@ -320,7 +338,7 @@ end
 
 function Coordinator:current_session()
   local buffer = self.environment.current_buffer()
-  return self.sessions:for_buffer(buffer), buffer
+  return self:session_for_buffer(buffer), buffer
 end
 
 function Coordinator:require_current_session()
@@ -391,6 +409,11 @@ end
 
 function Coordinator:retry_current(callback)
   local session, buffer = self:current_session()
+  if session and self.pending_by_source[session.source_buf] == session then
+    local pending_error = state_error("A Bilingua Session is still starting for this buffer")
+    invoke(callback, nil, pending_error)
+    return nil, pending_error
+  end
   if session then
     if type(session.retry_current) ~= "function" then
       local unavailable = state_error("Session operation retry_current is unavailable")
@@ -400,11 +423,6 @@ function Coordinator:retry_current(callback)
     local retried, retry_error = session:retry_current(buffer)
     invoke(callback, retried, retry_error)
     return retried, retry_error
-  end
-  if self.pending_by_source[buffer] then
-    local pending_error = state_error("A Bilingua Session is still starting for this buffer")
-    invoke(callback, nil, pending_error)
-    return nil, pending_error
   end
   local failed = self.failed_starts[buffer]
   if not failed then

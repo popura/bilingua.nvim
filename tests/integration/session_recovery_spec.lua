@@ -210,3 +210,41 @@ test.it("keeps a force-stopped Session stopped after a late restart callback", f
   test.eq("disposed", session.health)
   test.eq(nil, session.sync_engine)
 end)
+
+test.it(
+  "blocks normal stop until a restarted backend can check unsynchronized target edits",
+  function()
+    local editor = fake_editor.new("Hello", "text")
+    local old = fake_translation.new(initial_result)
+    local replacement = fake_translation.new(function(task)
+      local result = initial_result(task)
+      result.destination_side = "source"
+      result.replacement_units[1].content_text = "Updated"
+      return result
+    end)
+    local session = new_session(editor, old, function()
+      return replacement
+    end)
+    session:start(function(ok, err)
+      assert(ok, err and err.message)
+    end)
+    editor.documents.target.text = "手動訳"
+    editor.documents.target.version = editor.documents.target.version + 1
+    editor.subscriptions.target({ side = "target", origin = "user", ranges = {} })
+    local finish
+    old.close = function(_, callback)
+      finish = callback
+    end
+    assert(session:restart_backend())
+    local stopped, stop_error = session:stop({})
+    test.eq(nil, stopped)
+    test.eq("E_SESSION_STATE", stop_error.code)
+    test.eq(true, session.backend_restarting)
+    test.eq("手動訳", editor.documents.target.text)
+    test.eq(true, editor.target_modifiable)
+    finish(true)
+    assert(session:stop({}))
+    test.eq("Updated", editor.documents.source.text)
+    test.eq("stopped", session.state)
+  end
+)

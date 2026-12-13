@@ -33,3 +33,35 @@ test.it("notifies observers only after all queued work becomes idle", function()
   end)
   test.eq(2, notifications)
 end)
+
+test.it("retries deferred work exclusively before reporting idle", function()
+  local queue = task_queue.new({ max_concurrency = 2 })
+  local started, finish = {}, {}
+  local function enqueue(key)
+    local item = { key = key }
+    item.run = function(done)
+      started[#started + 1] = key
+      finish[key] = done
+    end
+    assert(queue:enqueue(item))
+    return item
+  end
+  local first = enqueue("a")
+  enqueue("b")
+  local idle = 0
+  queue:when_idle(function()
+    idle = idle + 1
+  end)
+  first.exclusive = true
+  finish.a(true)
+  test.eq({ "a", "b" }, started)
+  finish.b()
+  test.eq({ "a", "b", "a" }, started)
+  enqueue("c")
+  test.eq({ "a", "b", "a" }, started)
+  test.eq(0, idle)
+  finish.a()
+  test.eq({ "a", "b", "a", "c" }, started)
+  finish.c()
+  test.eq(1, idle)
+end)
